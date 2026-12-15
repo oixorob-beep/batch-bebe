@@ -12,9 +12,15 @@ describe('App', () => {
   })
 
   it('switches screen on tab click', async () => {
+    const user = userEvent.setup()
     render(<App />)
     expect(screen.getByRole('heading', { name: 'Vos 12 repas' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Courses' }))
+    expect(screen.getByRole('button', { name: 'Semaine' })).toHaveAttribute('aria-current', 'page')
+
+    await user.click(screen.getByRole('button', { name: 'Courses' }))
+
     expect(screen.getByRole('heading', { name: 'Liste de courses' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Courses' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'Semaine' })).not.toHaveAttribute('aria-current')
   })
 })

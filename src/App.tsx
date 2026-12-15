@@ -16,11 +16,11 @@ export default function App() {
   const current = TABS.find((t) => t.id === active) ?? TABS[0]
 
   return (
-    <div className="flex min-h-screen flex-col bg-fond text-encre">
-      <main className="flex-1 p-4 pb-24">{current.screen}</main>
+    <div className="flex min-h-dvh flex-col bg-fond text-encre">
+      <main className="flex-1 p-4 pb-[calc(6rem+env(safe-area-inset-bottom))]">{current.screen}</main>
       <nav
         aria-label="Navigation principale"
-        className="fixed inset-x-0 bottom-0 flex gap-2 border-t border-bordure bg-carte p-2"
+        className="fixed inset-x-0 bottom-0 flex gap-2 border-t border-bordure bg-carte p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
       >
         {TABS.map((tab) => (
           <button

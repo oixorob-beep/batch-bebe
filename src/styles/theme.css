@@ -21,7 +21,7 @@
   --morceaux-texte: #8f3f26;
 
   --rayon: 16px;
-  --hauteur-controle: 44px;
+  --hauteur-controle: 44px; /* cible tactile minimale : appliquée explicitement aux composants (h-11 / size-11) */
 
   /* Jetons shadcn/ui rattachés à la palette */
   --background: var(--fond);
@@ -40,7 +40,7 @@
   --accent-foreground: var(--lisse-texte);
   --destructive: #b3261e;
   --border: var(--bordure);
-  --input: var(--bordure);
+  --input: var(--texte-secondaire);
   --ring: var(--sauge);
   --radius: var(--rayon);
 }
@@ -83,7 +83,7 @@
   --color-ring: var(--ring);
 
   --radius-lg: var(--radius);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
   --radius-sm: calc(var(--radius) - 4px);
 }
 
@@ -95,14 +95,5 @@
   body {
     @apply bg-background font-sans text-foreground;
     margin: 0;
-  }
-
-  button,
-  input,
-  select,
-  textarea,
-  [role="button"],
-  [role="combobox"] {
-    min-height: var(--hauteur-controle);
   }
 }
