@@ -1,0 +1,108 @@
+@import "tailwindcss";
+@import "@fontsource-variable/nunito";
+
+:root {
+  /* Palette de l'application */
+  --fond: #fbf6ee;
+  --sauge: #3f7a55;
+  --abricot: #f4b26b;
+  --peche: #f2c9bc;
+  --encre: #2b3a2f;
+  --texte-secondaire: #5f6f63;
+  --carte: #ffffff;
+  --bordure: #efe6d8;
+
+  /* Textures (fond / texte) */
+  --lisse-fond: #e3f0e6;
+  --lisse-texte: #2f6b45;
+  --ecrase-fond: #fcebd2;
+  --ecrase-texte: #8a5314;
+  --morceaux-fond: #f9ddd3;
+  --morceaux-texte: #8f3f26;
+
+  --rayon: 16px;
+  --hauteur-controle: 44px;
+
+  /* Jetons shadcn/ui rattachés à la palette */
+  --background: var(--fond);
+  --foreground: var(--encre);
+  --card: var(--carte);
+  --card-foreground: var(--encre);
+  --popover: var(--carte);
+  --popover-foreground: var(--encre);
+  --primary: var(--sauge);
+  --primary-foreground: #ffffff;
+  --secondary: var(--peche);
+  --secondary-foreground: var(--encre);
+  --muted: var(--bordure);
+  --muted-foreground: var(--texte-secondaire);
+  --accent: var(--lisse-fond);
+  --accent-foreground: var(--lisse-texte);
+  --destructive: #b3261e;
+  --border: var(--bordure);
+  --input: var(--bordure);
+  --ring: var(--sauge);
+  --radius: var(--rayon);
+}
+
+@theme inline {
+  --font-sans: "Nunito Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --color-fond: var(--fond);
+  --color-sauge: var(--sauge);
+  --color-abricot: var(--abricot);
+  --color-peche: var(--peche);
+  --color-encre: var(--encre);
+  --color-texte-secondaire: var(--texte-secondaire);
+  --color-carte: var(--carte);
+  --color-bordure: var(--bordure);
+  --color-lisse-fond: var(--lisse-fond);
+  --color-lisse-texte: var(--lisse-texte);
+  --color-ecrase-fond: var(--ecrase-fond);
+  --color-ecrase-texte: var(--ecrase-texte);
+  --color-morceaux-fond: var(--morceaux-fond);
+  --color-morceaux-texte: var(--morceaux-texte);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground;
+    margin: 0;
+  }
+
+  button,
+  input,
+  select,
+  textarea,
+  [role="button"],
+  [role="combobox"] {
+    min-height: var(--hauteur-controle);
+  }
+}
