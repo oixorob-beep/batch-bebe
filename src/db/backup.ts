@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Recipe, Week } from '@/domain/types'
+import { isAllowedRelayUrl, RELAY_ADDRESS_ERROR } from '../import/relayUrl'
 import type { Db, PortableSettings } from './db'
 
 export class BackupError extends Error {
@@ -77,8 +78,11 @@ const weekSchema = z.object({
 
 const settingsSchema = z.object({
   band: ageBand,
-  relayUrl: z.string().nullable(),
+  // Même règle que Réglages : https, ou http vers localhost.
+  relayUrl: z.string().refine(isAllowedRelayUrl, RELAY_ADDRESS_ERROR).nullable(),
   model: z.string().min(1),
+  /** Absent des fichiers anciens : la valeur locale est alors conservée. */
+  excludedAllergens: z.array(z.string()).optional(),
 })
 
 const backupSchema = z.object({
@@ -151,7 +155,12 @@ export async function exportData(db: Db): Promise<string> {
   ])
   const imageUrls: Record<string, string> = {}
   for (const [id, blob] of Object.entries(images)) imageUrls[id] = await blobToDataUrl(blob)
-  const portable: PortableSettings = { band: settings.band, relayUrl: settings.relayUrl, model: settings.model }
+  const portable: PortableSettings = {
+    band: settings.band,
+    relayUrl: settings.relayUrl,
+    model: settings.model,
+    excludedAllergens: settings.excludedAllergens,
+  }
   return JSON.stringify({
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),

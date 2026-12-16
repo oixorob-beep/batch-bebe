@@ -3,13 +3,15 @@ import { FOODS } from '@/data/foods'
 import { AGE_BANDS } from '@/domain/ages'
 import type { GenerationRequest } from '@/domain/planner'
 import type { ValidationContext } from '@/domain/validate'
-import { AiError, createAiClient, type AiClient } from './client'
+import { AiError, BUDGET_MESSAGE, createAiClient, type AiClient } from './client'
 import {
   GenerationFailedError,
   RecipeDraft,
   buildRecipePrompt,
   generateRecipe,
+  makeBudget,
   makeGenerator,
+  DEFAULT_GENERATION_BUDGET,
 } from './generate'
 import { composeWeek, GENERATION_CONCURRENCY } from '@/domain/planner'
 
@@ -368,6 +370,64 @@ describe('makeGenerator latch', () => {
     const err = await composeWeek({ mondayISO: '2026-12-14', band: '12-24', library: [], history: [], foods: FOODS, generator: gen }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(AiError)
     expect(callTool.mock.calls.length).toBeLessThanOrEqual(GENERATION_CONCURRENCY)
+  })
+})
+
+describe('generation budget', () => {
+  const alwaysBad = () => {
+    const callTool = vi.fn().mockResolvedValue(badDraft())
+    return { callTool, ai: { callTool } as unknown as AiClient }
+  }
+  const compose = (generator: ReturnType<typeof makeGenerator>) =>
+    composeWeek({ mondayISO: '2026-12-14', band: '12-24', library: [], history: [], foods: FOODS, generator })
+  const wide = { band: '12-24' as const, month: 12, foods: FOODS }
+
+  it('defaults to 60 AI calls per user action', () => {
+    expect(DEFAULT_GENERATION_BUDGET).toBe(60)
+    expect(makeBudget()).toEqual({ remaining: 60 })
+  })
+
+  it('composeWeek rejects with the fatal budget error after exactly `budget` calls', async () => {
+    const { callTool, ai } = alwaysBad()
+    const budget = makeBudget(7)
+    const err = await compose(makeGenerator(ai, wide, { budget })).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(AiError)
+    const aiError = err as AiError
+    expect(aiError.fatal).toBe(true)
+    expect(aiError.kind).toBe('api')
+    expect(aiError.reason).toBe('budget')
+    expect(aiError.message).toBe(
+      "Trop d'essais : la génération a été arrêtée pour limiter les coûts. Réessayez ou ajustez vos réglages.",
+    )
+    expect(aiError.message).toBe(BUDGET_MESSAGE)
+    expect(callTool).toHaveBeenCalledTimes(7)
+    expect(budget.remaining).toBe(0)
+  })
+
+  it('uses the default budget of 60 calls when none is given', async () => {
+    const { callTool, ai } = alwaysBad()
+    const err = await compose(makeGenerator(ai, wide)).catch((e: unknown) => e)
+    expect((err as AiError).reason).toBe('budget')
+    expect(callTool).toHaveBeenCalledTimes(60)
+  })
+
+  it('is shared across generators (a retry spends the same budget)', async () => {
+    const { callTool, ai } = alwaysBad()
+    const budget = makeBudget(4)
+    await expect(makeGenerator(ai, wide, { budget })(req({ month: 12 }))).rejects.toBeInstanceOf(GenerationFailedError)
+    expect(callTool).toHaveBeenCalledTimes(3)
+    const second = await makeGenerator(ai, wide, { budget })(req({ month: 12 })).catch((e: unknown) => e)
+    expect((second as AiError).reason).toBe('budget')
+    expect(callTool).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not count a call that was refused for lack of budget, and keeps rejecting without network', async () => {
+    const { callTool, ai } = alwaysBad()
+    const gen = makeGenerator(ai, wide, { budget: makeBudget(0) })
+    const a = await gen(req()).catch((e: unknown) => e)
+    const b = await gen(req({ slot: 'soir' })).catch((e: unknown) => e)
+    expect(a).toBe(b)
+    expect(callTool).not.toHaveBeenCalled()
   })
 })
 

@@ -1,12 +1,14 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AiError, type AiClient } from '../../ai/client'
 import { FOODS } from '../../data/foods'
 import { openDb, type Db, type Settings } from '../../db/db'
 import { makeWeek, uniqueDbName } from '../../db/fixtures'
 import { validSteps } from '../../test/steps'
 import { composeWeek } from '../../domain/planner'
+import { defrostPlan } from '../../domain/storage'
 import { seasonalHighlights } from '../../domain/season'
 import type { Recipe, Slot, Texture, Week } from '../../domain/types'
 import { AppStateProvider, ServicesProvider, type Services } from '../services'
@@ -108,6 +110,23 @@ async function composeFrom(library: Recipe[]): Promise<Week> {
   })
 }
 
+/** Écran Semaine démontable : simule un changement d'onglet sans perdre l'état partagé (AppState). */
+function Host({ onStartSession }: { onStartSession: () => void }) {
+  const [shown, setShown] = useState(true)
+  return (
+    <>
+      <button type="button" onClick={() => setShown((v) => !v)}>
+        Basculer l&apos;écran
+      </button>
+      {shown && <WeekScreen onStartSession={onStartSession} />}
+    </>
+  )
+}
+
+afterEach(() => {
+  localStorage.clear()
+})
+
 interface Options {
   settings?: Partial<Settings>
   library?: Recipe[]
@@ -138,7 +157,7 @@ async function setup(opts: Options = {}) {
   render(
     <ServicesProvider services={services}>
       <AppStateProvider>
-        <WeekScreen onStartSession={onStartSession} />
+        <Host onStartSession={onStartSession} />
       </AppStateProvider>
     </ServicesProvider>,
   )
@@ -148,6 +167,15 @@ async function setup(opts: Options = {}) {
 }
 
 const savedWeek = (db: Awaited<ReturnType<typeof setup>>['db']) => db.weeks.get(MONDAY)
+
+type User = Awaited<ReturnType<typeof setup>>['user']
+
+/** « Autre proposition » ouvre une confirmation : on la valide. */
+async function proposeAnother(user: User) {
+  await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByRole('button', { name: 'Remplacer' }))
+}
 
 describe('WeekScreen', () => {
   it('shows the saved week for the planning Monday', async () => {
@@ -162,12 +190,17 @@ describe('WeekScreen', () => {
     expect(sunday.db).toBeDefined()
   })
 
-  it('shows the next Monday during the week', async () => {
-    await setup({
+  it('shows the week being eaten by default during the week, and the next one on request', async () => {
+    const { user } = await setup({
       settings: { band: '9-12' },
       weeks: [makeWeek('2026-12-14', 'monday14'), makeWeek('2026-12-21', 'monday21')],
-      now: new Date(2026, 11, 15, 10), // Tuesday -> Monday 21
+      now: new Date(2026, 11, 15, 10), // Tuesday: eating Monday 14, planning Monday 21
     })
+    expect(await screen.findByText('Recette monday14-main-lundi-midi')).toBeInTheDocument()
+    expect(screen.queryByText('Recette monday21-main-lundi-midi')).not.toBeInTheDocument()
+    expect(screen.getByText('Semaine du 14 déc.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Semaine prochaine' }))
     expect(await screen.findByText('Recette monday21-main-lundi-midi')).toBeInTheDocument()
     expect(screen.queryByText('Recette monday14-main-lundi-midi')).not.toBeInTheDocument()
     expect(screen.getByText('Semaine du 21 déc.')).toBeInTheDocument()
@@ -285,7 +318,7 @@ describe('WeekScreen', () => {
     const { db, user, ai } = await setup({ library: [...library, ...richLibrary('alt')], weeks: [week] })
     await screen.findByText(week.meals[0].main.title)
 
-    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+    await proposeAnother(user)
 
     await waitFor(async () => expect(await savedWeek(db)).not.toEqual(week))
     const saved = (await savedWeek(db))!
@@ -356,15 +389,15 @@ describe('WeekScreen', () => {
 
   it('shows the missing meal count and saves nothing on WeekIncompleteError, keeping the previous week', async () => {
     const week = makeWeek(MONDAY, 'prev')
-    // A non-fatal API error: every generation fails, so no meal can be composed.
+    // A non-fatal API error: every generation fails, so the replacement cannot be composed.
     const ai = failing(new AiError('api', 'panne', { status: 500 }))
     const { db, user } = await setup({ settings: { band: '9-12' }, weeks: [week], ai })
     await screen.findByText('Recette prev-main-lundi-midi')
 
-    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+    await user.click(screen.getByRole('button', { name: 'Remplacer le repas du lundi midi' }))
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Impossible de compléter la semaine : 12 repas manquants.')
+    expect(alert).toHaveTextContent('Impossible de compléter la semaine : 1 repas manquant.')
     expect(screen.getByText('Recette prev-main-lundi-midi')).toBeInTheDocument()
     expect(await savedWeek(db)).toEqual(week)
   })
@@ -379,7 +412,7 @@ describe('WeekScreen', () => {
     const { user } = await setup({ settings: { band: '9-12' }, weeks: [week], ai })
     await screen.findByText('Recette prev-main-lundi-midi')
 
-    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+    await proposeAnother(user)
 
     const status = await screen.findByRole('status')
     expect(status).toHaveTextContent('Je compose votre semaine…')
@@ -409,7 +442,7 @@ describe('WeekScreen', () => {
     await screen.findByText('Recette prev-main-lundi-midi')
     expect(screen.getByRole('combobox', { name: /^Tranche d'âge/ })).toBeEnabled()
 
-    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+    await proposeAnother(user)
     await screen.findByRole('status')
     expect(screen.getByRole('combobox', { name: /^Tranche d'âge/ })).toBeDisabled()
 
@@ -474,7 +507,9 @@ describe('WeekScreen', () => {
   })
 
   it('shows the missing count and the (at most three) reasons of a WeekIncompleteError', async () => {
-    const { user } = await setup({ ai: failing(new AiError('api', 'panne', { status: 500 })) })
+    // Fruits come from the library, so only the 12 main dishes need the (failing) AI: 48 calls, inside the budget.
+    const fruits = richLibrary('lib').filter((r) => r.mealSlot === 'fruit')
+    const { user } = await setup({ library: fruits, ai: failing(new AiError('api', 'panne', { status: 500 })) })
     await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
     const alert = await screen.findByRole('alert')
     const lines = alert.textContent!.split('\n')
@@ -515,7 +550,7 @@ describe('WeekScreen', () => {
     await screen.findByText(week.meals[0].main.title)
     const before = new Set(week.meals.flatMap((m) => [m.main.id, m.fruit.id]))
 
-    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+    await proposeAnother(user)
 
     await waitFor(async () => expect(await savedWeek(db)).not.toEqual(week))
     const saved = (await savedWeek(db))!
@@ -526,16 +561,20 @@ describe('WeekScreen', () => {
   it('Autre proposition still succeeds when the library is too small to avoid the current week', async () => {
     const lib = richLibrary('lib')
     const week = await composeFrom(lib)
-    const { db, user } = await setup({ library: lib, weeks: [week] })
+    // Alternatives exist for the evenings and fruits only: the midi meals cannot avoid the current week, so the
+    // first pass ends incomplete (a few failing AI calls, well inside the budget) and the retry reuses the library.
+    const alt = richLibrary('alt').filter((r) => r.mealSlot !== 'midi')
+    const { db, user, ai } = await setup({ library: [...lib, ...alt], weeks: [week] })
     await screen.findByText(week.meals[0].main.title)
 
-    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+    await proposeAnother(user)
 
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     const saved = (await savedWeek(db))!
     expect(saved.meals).toHaveLength(12)
     expect(saved.mondayISO).toBe(MONDAY)
+    expect((ai.callTool as ReturnType<typeof vi.fn>).mock.calls.length).toBeLessThan(60)
   })
 
   it('Lancer la session du dimanche calls onStartSession', async () => {
@@ -593,5 +632,351 @@ describe('WeekScreen', () => {
       screen.getByRole('combobox', { name: /^Tranche d'âge/ }),
     ]
     for (const b of buttons) expect(b.className).toMatch(big)
+  })
+
+  describe('current week and next week', () => {
+    const TUESDAY = new Date(2026, 11, 15, 10) // eating Monday 14, planning Monday 21
+    const stored = async (now: Date) => {
+      const current = await composeFrom(richLibrary('cur'))
+      const next = { ...(await composeFrom(richLibrary('nxt'))), mondayISO: '2026-12-21' }
+      return { current, next, now }
+    }
+
+    it('defaults to « Cette semaine » when a current week exists, and to « Semaine prochaine » otherwise', async () => {
+      const { current, next } = await stored(TUESDAY)
+      await setup({ library: [], weeks: [current, next], now: TUESDAY })
+      expect(screen.getByRole('button', { name: 'Cette semaine' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByRole('button', { name: 'Semaine prochaine' })).toHaveAttribute('aria-pressed', 'false')
+      expect(await screen.findByText(current.meals[0].main.title)).toBeInTheDocument()
+    })
+
+    it('defaults to the next week on Sunday (no current week), with the switch still offered', async () => {
+      const { next } = await stored(TUESDAY)
+      await setup({ weeks: [{ ...next, mondayISO: '2026-12-14' }], now: new Date(2026, 11, 13, 10) })
+      expect(screen.getByRole('button', { name: 'Semaine prochaine' })).toHaveAttribute('aria-pressed', 'true')
+      expect(await screen.findByRole('button', { name: 'Autre proposition' })).toBeInTheDocument()
+    })
+
+    it('defaults to the next week when no week is stored for the current Monday', async () => {
+      const { next } = await stored(TUESDAY)
+      const { user } = await setup({ weeks: [next], now: TUESDAY })
+      expect(screen.getByRole('button', { name: 'Semaine prochaine' })).toHaveAttribute('aria-pressed', 'true')
+      expect(await screen.findByText(next.meals[0].main.title)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Cette semaine' }))
+      expect(screen.getByRole('heading', { name: 'Pas de semaine en cours' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Composer la semaine' })).not.toBeInTheDocument()
+    })
+
+    it('the switch buttons are at least 44 px tall', async () => {
+      const { current } = await stored(TUESDAY)
+      await setup({ weeks: [current], now: TUESDAY })
+      for (const name of ['Cette semaine', 'Semaine prochaine']) {
+        expect(screen.getByRole('button', { name })).toHaveClass('min-h-11')
+      }
+    })
+
+    it('the current week is read-only: no Remplacer, Garder, session, proposal or compose button', async () => {
+      const { current } = await stored(TUESDAY)
+      await setup({ weeks: [current], now: TUESDAY })
+      await screen.findByText(current.meals[0].main.title)
+      expect(screen.queryByRole('button', { name: /^Remplacer/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Garder/ })).not.toBeInTheDocument()
+      expect(screen.queryByText('Gardée')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Autre proposition' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Composer la semaine' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Lancer la session du dimanche' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    })
+
+    it('the next week keeps every action, even when a current week exists', async () => {
+      const { current, next } = await stored(TUESDAY)
+      const { user } = await setup({ weeks: [current, next], now: TUESDAY })
+      await user.click(screen.getByRole('button', { name: 'Semaine prochaine' }))
+      await screen.findByText(next.meals[0].main.title)
+      expect(screen.getAllByRole('button', { name: /^Remplacer/ })).toHaveLength(12)
+      expect(screen.getByRole('button', { name: 'Autre proposition' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Lancer la session du dimanche' })).toBeInTheDocument()
+    })
+
+    it("highlights today on a Monday clock (card with an « Aujourd'hui » pill, aria-current)", async () => {
+      const MONDAY_CLOCK = new Date(2026, 11, 14, 9)
+      const { current } = await stored(MONDAY_CLOCK)
+      await setup({ weeks: [current], now: MONDAY_CLOCK })
+      const lundi = (await screen.findByRole('heading', { name: /^Lundi/ })).closest('article')!
+      expect(within(lundi).getByText("Aujourd'hui")).toBeInTheDocument()
+      expect(lundi).toHaveAttribute('aria-current', 'date')
+      expect(screen.getAllByText("Aujourd'hui")).toHaveLength(1)
+      expect(screen.getByRole('heading', { name: 'Mardi' }).closest('article')).not.toHaveAttribute('aria-current')
+    })
+
+    it('highlights Saturday on a Saturday clock', async () => {
+      const SATURDAY = new Date(2026, 11, 19, 23, 30)
+      const { current } = await stored(SATURDAY)
+      await setup({ weeks: [current], now: SATURDAY })
+      const samedi = (await screen.findByRole('heading', { name: /^Samedi/ })).closest('article')!
+      expect(within(samedi).getByText("Aujourd'hui")).toBeInTheDocument()
+      expect(screen.getAllByText("Aujourd'hui")).toHaveLength(1)
+    })
+
+    it('does not highlight any day on the next-week view', async () => {
+      const { current, next } = await stored(TUESDAY)
+      const { user } = await setup({ weeks: [current, next], now: TUESDAY })
+      await user.click(screen.getByRole('button', { name: 'Semaine prochaine' }))
+      await screen.findByText(next.meals[0].main.title)
+      expect(screen.queryByText("Aujourd'hui")).not.toBeInTheDocument()
+    })
+
+    it('shows the freezer meals to take out today, built from defrostPlan for today (Wednesday)', async () => {
+      const WEDNESDAY = new Date(2026, 11, 16, 8)
+      const { current } = await stored(WEDNESDAY)
+      await setup({ weeks: [current], now: WEDNESDAY })
+      const card = (await screen.findByRole('heading', { name: "À sortir du congélateur aujourd'hui" })).closest('section')!
+      const expected = defrostPlan(current.meals).find((g) => g.day === 'mercredi')!.items
+      expect(expected.length).toBeGreaterThan(0)
+      const items = within(card).getAllByRole('listitem').map((li) => li.textContent)
+      expect(items).toEqual(expected)
+      expect(items.every((t) => t!.startsWith('Jeudi'))).toBe(true)
+    })
+
+    it('shows the Tuesday evening meal on Monday, and no card when nothing is due today', async () => {
+      const MONDAY_CLOCK = new Date(2026, 11, 14, 9)
+      const { current } = await stored(MONDAY_CLOCK)
+      const first = await setup({ weeks: [current], now: MONDAY_CLOCK })
+      const card = (await screen.findByRole('heading', { name: "À sortir du congélateur aujourd'hui" })).closest('section')!
+      expect(within(card).getAllByRole('listitem')[0].textContent).toMatch(/^Mardi soir : /)
+      expect(first.db).toBeDefined()
+      cleanup()
+
+      // Saturday: nothing is due (reminders are for the day before a freezer meal; none after Saturday)
+      const SATURDAY = new Date(2026, 11, 19, 9)
+      await setup({ weeks: [current], now: SATURDAY })
+      await screen.findByText(current.meals[0].main.title)
+      expect(screen.queryByRole('heading', { name: "À sortir du congélateur aujourd'hui" })).not.toBeInTheDocument()
+    })
+
+    it('does not show the defrost card on the next-week view', async () => {
+      const WEDNESDAY = new Date(2026, 11, 16, 8)
+      const { current, next } = await stored(WEDNESDAY)
+      const { user } = await setup({ weeks: [current, next], now: WEDNESDAY })
+      await user.click(screen.getByRole('button', { name: 'Semaine prochaine' }))
+      await screen.findByText(next.meals[0].main.title)
+      expect(screen.queryByRole('heading', { name: "À sortir du congélateur aujourd'hui" })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('generation state lives in AppState', () => {
+    it('keeps the spinner and the guards after the screen is unmounted and mounted again', async () => {
+      const week = makeWeek(MONDAY, 'prev')
+      let rejectGate!: (e: Error) => void
+      const gate = new Promise<never>((_, reject) => {
+        rejectGate = reject
+      })
+      const ai: AiClient = { callTool: vi.fn(() => gate) as unknown as AiClient['callTool'] }
+      const { user, aiFactory } = await setup({ settings: { band: '9-12' }, weeks: [week], ai })
+      await screen.findByText('Recette prev-main-lundi-midi')
+      await proposeAnother(user)
+      expect(await screen.findByRole('status')).toHaveTextContent('Je compose votre semaine…')
+
+      // Tab switch: the screen disappears, then comes back.
+      await user.click(screen.getByRole('button', { name: "Basculer l'écran" }))
+      expect(screen.queryByRole('heading', { name: 'Vos 12 repas' })).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: "Basculer l'écran" }))
+
+      expect(await screen.findByRole('status')).toHaveTextContent('Je compose votre semaine…')
+      expect(screen.getByRole('button', { name: 'Autre proposition' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Remplacer le repas du lundi midi' })).toBeDisabled()
+      expect(screen.getByRole('combobox', { name: /^Tranche d'âge/ })).toBeDisabled()
+      expect(aiFactory).toHaveBeenCalledTimes(1)
+
+      rejectGate(new AiError('offline', 'hors ligne'))
+      // The failure happened while the screen may have been away: the message is kept in AppState.
+      expect(await screen.findByRole('alert')).toHaveTextContent('Pas de connexion Internet')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Autre proposition' })).toBeEnabled()
+    })
+
+    it('shows the failure message after a remount even when the generation ended while the screen was away', async () => {
+      const week = makeWeek(MONDAY, 'prev')
+      let rejectGate!: (e: Error) => void
+      const gate = new Promise<never>((_, reject) => {
+        rejectGate = reject
+      })
+      const ai: AiClient = { callTool: vi.fn(() => gate) as unknown as AiClient['callTool'] }
+      const { user } = await setup({ settings: { band: '9-12' }, weeks: [week], ai })
+      await screen.findByText('Recette prev-main-lundi-midi')
+      await proposeAnother(user)
+      await screen.findByRole('status')
+      await user.click(screen.getByRole('button', { name: "Basculer l'écran" }))
+      rejectGate(new AiError('offline', 'hors ligne'))
+      await new Promise((r) => setTimeout(r, 30))
+      await user.click(screen.getByRole('button', { name: "Basculer l'écran" }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Pas de connexion Internet')
+    })
+
+    it('a second screen instance cannot start another generation while one runs', async () => {
+      let rejectGate!: (e: Error) => void
+      const gate = new Promise<never>((_, reject) => {
+        rejectGate = reject
+      })
+      const ai: AiClient = { callTool: vi.fn(() => gate) as unknown as AiClient['callTool'] }
+      const { user, aiFactory } = await setup({ ai })
+      await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+      await screen.findByRole('status')
+      await user.click(screen.getByRole('button', { name: "Basculer l'écran" }))
+      await user.click(screen.getByRole('button', { name: "Basculer l'écran" }))
+      expect(await screen.findByRole('button', { name: 'Composer la semaine' })).toBeDisabled()
+      expect(aiFactory).toHaveBeenCalledTimes(1)
+      rejectGate(new AiError('offline', 'hors ligne'))
+      await screen.findByRole('alert')
+    })
+  })
+
+  describe('« Autre proposition » confirmation', () => {
+    const batchKey = (monday: string) => `batch-bebe:batch-step:${monday}`
+
+    it('asks for confirmation, and keeps the week when declined', async () => {
+      const library = [...richLibrary('lib'), ...richLibrary('alt')]
+      const week = await composeFrom(library.slice(0, 21))
+      const { db, user } = await setup({ library, weeks: [week] })
+      await screen.findByText(week.meals[0].main.title)
+      await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('Remplacer cette semaine par une nouvelle proposition ?')).toBeInTheDocument()
+      expect(within(dialog).queryByText(/Vos cases cochées/)).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Garder cette semaine' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(await savedWeek(db)).toEqual(week)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Autre proposition' })).toHaveFocus())
+    })
+
+    it('warns about ticked items and a stored batch step, and resets both on confirmation', async () => {
+      const library = [...richLibrary('lib'), ...richLibrary('alt')]
+      const week = { ...(await composeFrom(library.slice(0, 21))), checked: ['carotte', 'pomme'] }
+      localStorage.setItem(batchKey(MONDAY), JSON.stringify({ index: 2, length: 3, sig: 'a|b|c' }))
+      localStorage.setItem(batchKey('2026-12-07'), 'old')
+      const { db, user } = await setup({ library, weeks: [week] })
+      await screen.findByText(week.meals[0].main.title)
+
+      await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText(/Vos cases cochées et votre avancement dans la session seront réinitialisés\./)).toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Remplacer' }))
+
+      await waitFor(async () => expect((await savedWeek(db))?.meals[0].main.id).not.toBe(week.meals[0].main.id))
+      expect((await savedWeek(db))!.checked).toEqual([])
+      expect(localStorage.getItem(batchKey(MONDAY))).toBeNull()
+      expect(localStorage.getItem(batchKey('2026-12-07'))).toBe('old') // only this week's progress is cleared
+    })
+
+    it('warns when only a stored batch step exists (nothing ticked)', async () => {
+      const library = [...richLibrary('lib'), ...richLibrary('alt')]
+      const week = await composeFrom(library.slice(0, 21))
+      localStorage.setItem(batchKey(MONDAY), JSON.stringify({ index: 1, length: 3, sig: 'a|b|c' }))
+      const { user } = await setup({ library, weeks: [week] })
+      await screen.findByText(week.meals[0].main.title)
+      await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+      expect(within(await screen.findByRole('dialog')).getByText(/Vos cases cochées/)).toBeInTheDocument()
+    })
+
+    it('keeps the stored progress when the replacement fails', async () => {
+      const week = { ...makeWeek(MONDAY, 'prev'), checked: ['carotte'] }
+      localStorage.setItem(batchKey(MONDAY), JSON.stringify({ index: 1, length: 3, sig: 'a|b|c' }))
+      const { db, user } = await setup({
+        settings: { band: '9-12' },
+        weeks: [week],
+        ai: failing(new AiError('offline', 'hors ligne')),
+      })
+      await screen.findByText('Recette prev-main-lundi-midi')
+      await proposeAnother(user)
+      await screen.findByRole('alert')
+      expect(localStorage.getItem(batchKey(MONDAY))).not.toBeNull()
+      expect((await savedWeek(db))?.checked).toEqual(['carotte'])
+    })
+
+    it('needs no confirmation to compose the first week from the empty state', async () => {
+      const { user } = await setup({ library: richLibrary('lib') })
+      await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: 'Autre proposition' })).toBeInTheDocument()
+    })
+  })
+
+  describe('planner inputs from the screen', () => {
+    it('passes the titles of the recent weeks to the generator (cross-week title avoidance)', async () => {
+      const previous = makeWeek('2026-12-07', 'ancien')
+      const ai = failing(new AiError('offline', 'hors ligne'))
+      const { user } = await setup({ weeks: [previous], ai })
+      await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+      await screen.findByRole('alert')
+      const prompts = (ai.callTool as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as { user: string }).user)
+      expect(prompts.length).toBeGreaterThan(0)
+      for (const prompt of prompts) {
+        expect(prompt).toContain('Titres à éviter')
+        expect(prompt).toContain('- Recette ancien-main-lundi-midi')
+        expect(prompt).toContain('- Recette ancien-fruit-lundi-midi')
+      }
+    })
+
+    it('« Autre proposition » also avoids the titles of the displayed week', async () => {
+      const week = makeWeek(MONDAY, 'prev')
+      const ai = failing(new AiError('offline', 'hors ligne'))
+      const { user } = await setup({ settings: { band: '9-12' }, weeks: [week], ai })
+      await screen.findByText('Recette prev-main-lundi-midi')
+      await proposeAnother(user)
+      await screen.findByRole('alert')
+      const prompts = (ai.callTool as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as { user: string }).user)
+      expect(prompts.length).toBeGreaterThan(0)
+      for (const prompt of prompts) expect(prompt).toContain('- Recette prev-main-lundi-midi')
+    })
+
+    it('applies the excluded allergens: library recipes with the allergen stay out and the prompt omits the foods', async () => {
+      const library = [...richLibrary('lib'), ...richLibrary('alt')]
+      const ai = failing(new AiError('offline', 'hors ligne'))
+      const { db, user } = await setup({ library, settings: { excludedAllergens: ['poisson'] }, ai })
+      await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+      await waitFor(async () => expect((await savedWeek(db))?.meals).toHaveLength(12))
+      const saved = (await savedWeek(db))!
+      for (const m of saved.meals) {
+        for (const r of [m.main, m.fruit]) expect(r.ingredients.map((i) => i.foodId)).not.toContain('cabillaud')
+      }
+    })
+
+    it('the generation prompt omits foods carrying an excluded allergen', async () => {
+      const ai = failing(new AiError('offline', 'hors ligne'))
+      const { user } = await setup({ settings: { excludedAllergens: ['poisson', 'gluten'] }, ai })
+      await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+      await screen.findByRole('alert')
+      const prompt = (ai.callTool as ReturnType<typeof vi.fn>).mock.calls[0][0].user as string
+      expect(prompt).toContain('poulet |')
+      expect(prompt).not.toContain('cabillaud |')
+      expect(prompt).not.toContain('pates |')
+    })
+  })
+
+  describe('generation budget', () => {
+    it('stops a persistent outage after 60 AI calls with the French budget message, and saves nothing', async () => {
+      const ai = failing(new AiError('api', 'panne', { status: 500 }))
+      const { db, user } = await setup({ ai })
+      await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        "Trop d'essais : la génération a été arrêtée pour limiter les coûts. Réessayez ou ajustez vos réglages.",
+      )
+      expect((ai.callTool as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(60)
+      expect(await db.weeks.all()).toEqual([])
+      expect(screen.getByRole('button', { name: 'Composer la semaine' })).toBeEnabled()
+    })
+
+    it('shares one budget between « Autre proposition » and its fallback retry', async () => {
+      const week = makeWeek(MONDAY, 'prev')
+      const fruits = richLibrary('lib').filter((r) => r.mealSlot === 'fruit')
+      const ai = failing(new AiError('api', 'panne', { status: 500 }))
+      const { db, user } = await setup({ settings: { band: '9-12' }, weeks: [week], library: fruits, ai })
+      await screen.findByText('Recette prev-main-lundi-midi')
+      await proposeAnother(user)
+      // Each pass needs 48 calls for the 12 main dishes; only 60 are allowed for the whole action.
+      expect(await screen.findByRole('alert')).toHaveTextContent("Trop d'essais")
+      expect((ai.callTool as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(60)
+      expect(await savedWeek(db)).toEqual(week)
+    })
   })
 })

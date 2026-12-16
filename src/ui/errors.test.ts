@@ -30,6 +30,11 @@ describe('describeGenerationError', () => {
     )
   })
 
+  it('explains that the generation was stopped when the call budget is exhausted, without key material', () => {
+    const text = describeGenerationError(new AiError('api', 'x sk-ant-api03-ABCDEFGH1234', { reason: 'budget', fatal: true }))
+    expect(text).toBe("Trop d'essais : la génération a été arrêtée pour limiter les coûts. Réessayez ou ajustez vos réglages.")
+  })
+
   it('wraps the message of any other AI error', () => {
     expect(describeGenerationError(new AiError('api', "L'IA a renvoyé une erreur (erreur 500).", { status: 500 }))).toBe(
       "L'IA n'a pas pu répondre (L'IA a renvoyé une erreur (erreur 500)).",

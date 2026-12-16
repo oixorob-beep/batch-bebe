@@ -8,6 +8,8 @@ export interface Settings {
   /** Jeton partagé avec le relais (en-tête X-Relay-Token) ; local, jamais exporté. */
   relayToken: string | null
   model: string
+  /** Allergènes à exclure des compositions et des imports (vocabulaire de `Food.allergens`) ; exporté (non secret). */
+  excludedAllergens: string[]
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -16,6 +18,7 @@ export const DEFAULT_SETTINGS: Settings = {
   relayUrl: null,
   relayToken: null,
   model: 'claude-sonnet-5-5',
+  excludedAllergens: [],
 }
 
 /** Réglages exportables : tout sauf la clé d'accès et le jeton du relais. */
@@ -25,7 +28,8 @@ export interface ReplaceAllData {
   recipes: Recipe[]
   weeks: Week[]
   images: Record<string, Blob>
-  settings: PortableSettings
+  /** `excludedAllergens` absent (fichier ancien) : la valeur locale est conservée. */
+  settings: Omit<PortableSettings, 'excludedAllergens'> & { excludedAllergens?: string[] }
 }
 
 export interface Db {
@@ -40,6 +44,8 @@ export interface Db {
     get(mondayISO: string): Promise<Week | undefined>
     /** Ids des plats et fruits des semaines dont le lundi est dans [beforeISO - 7*weeks jours, beforeISO). */
     recentRecipeIds(beforeISO: string, weeks: number): Promise<string[]>
+    /** Titres (sans doublon) des plats et fruits des mêmes semaines que `recentRecipeIds`. */
+    recentTitles(beforeISO: string, weeks: number): Promise<string[]>
   }
   settings: {
     get(): Promise<Settings>
@@ -110,6 +116,13 @@ export async function openDb(name = 'batch-bebe'): Promise<Db> {
     },
   })
 
+  /** Semaines dont le lundi est dans [beforeISO - 7*weeks jours, beforeISO). */
+  async function recentWeeks(beforeISO: string, weeks: number): Promise<Week[]> {
+    if (weeks <= 0) return []
+    const lower = isoFromDayNumber(dayNumber(beforeISO) - 7 * weeks)
+    return idb.getAll('weeks', IDBKeyRange.bound(lower, beforeISO, false, true))
+  }
+
   return {
     recipes: {
       all: () => idb.getAll('recipes'),
@@ -125,17 +138,24 @@ export async function openDb(name = 'batch-bebe'): Promise<Db> {
       },
       get: (mondayISO) => idb.get('weeks', mondayISO),
       async recentRecipeIds(beforeISO, weeks) {
-        if (weeks <= 0) return []
-        const lower = isoFromDayNumber(dayNumber(beforeISO) - 7 * weeks)
-        const stored = await idb.getAll('weeks', IDBKeyRange.bound(lower, beforeISO, false, true))
         const ids = new Set<string>()
-        for (const week of stored) {
+        for (const week of await recentWeeks(beforeISO, weeks)) {
           for (const meal of week.meals) {
             ids.add(meal.main.id)
             ids.add(meal.fruit.id)
           }
         }
         return [...ids]
+      },
+      async recentTitles(beforeISO, weeks) {
+        const titles = new Set<string>()
+        for (const week of await recentWeeks(beforeISO, weeks)) {
+          for (const meal of week.meals) {
+            titles.add(meal.main.title)
+            titles.add(meal.fruit.title)
+          }
+        }
+        return [...titles]
       },
     },
     settings: {
@@ -189,6 +209,9 @@ export async function openDb(name = 'batch-bebe'): Promise<Db> {
         const merged: Partial<Settings> = { ...data.settings }
         if (previous?.apiKey !== undefined) merged.apiKey = previous.apiKey
         if (previous?.relayToken !== undefined) merged.relayToken = previous.relayToken
+        if (data.settings.excludedAllergens === undefined && previous?.excludedAllergens !== undefined) {
+          merged.excludedAllergens = previous.excludedAllergens
+        }
         track(tx.objectStore('settings').put(merged, SETTINGS_KEY))
         await Promise.all(writes)
         await tx.done

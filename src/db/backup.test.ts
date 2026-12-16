@@ -24,7 +24,7 @@ describe('backup', () => {
     const parsed = JSON.parse(json)
     expect(parsed.version).toBe(1)
     expect(typeof parsed.exportedAt).toBe('string')
-    expect(parsed.settings).toEqual({ band: '12-24', relayUrl: 'https://relais.exemple.workers.dev', model: 'm1' })
+    expect(parsed.settings).toEqual({ band: '12-24', relayUrl: 'https://relais.exemple.workers.dev', model: 'm1', excludedAllergens: [] })
     expect(parsed.images.img1).toMatch(/^data:image\/png;base64,/)
   })
 
@@ -38,6 +38,7 @@ describe('backup', () => {
       band: '12-24',
       relayUrl: 'https://relais.exemple.workers.dev',
       model: 'm1',
+      excludedAllergens: [],
     })
   })
 
@@ -70,7 +71,48 @@ describe('backup', () => {
       relayUrl: 'https://relais.exemple.workers.dev',
       relayToken: null,
       model: 'm1',
+      excludedAllergens: [],
     })
+  })
+
+  it('exports excludedAllergens as a non-secret setting and applies it on import', async () => {
+    const source = await seededDb()
+    await source.settings.set({ excludedAllergens: ['gluten', 'arachide'] })
+    const json = await exportData(source)
+    expect(JSON.parse(json).settings.excludedAllergens).toEqual(['gluten', 'arachide'])
+    const target = await openDb(uniqueDbName())
+    await importData(target, json)
+    expect((await target.settings.get()).excludedAllergens).toEqual(['gluten', 'arachide'])
+  })
+
+  it('accepts an older file without excludedAllergens and keeps the local exclusion', async () => {
+    const source = await seededDb()
+    const parsed = JSON.parse(await exportData(source))
+    delete parsed.settings.excludedAllergens
+    const target = await openDb(uniqueDbName())
+    await target.settings.set({ excludedAllergens: ['lait'] })
+    await importData(target, JSON.stringify(parsed))
+    expect((await target.settings.get()).excludedAllergens).toEqual(['lait'])
+  })
+
+  it('validates relayUrl with the same rule as Réglages (https, or http on localhost)', async () => {
+    const db = await seededDb()
+    const before = await snapshot(db)
+    const base = JSON.parse(await exportData(db))
+    for (const bad of ['http://relais.exemple.fr', 'ftp://x.fr', 'javascript:alert(1)', 'pas une adresse', 'https://user:pw@relais.fr', '']) {
+      const file = structuredClone(base)
+      file.settings.relayUrl = bad
+      const error = await importData(db, JSON.stringify(file)).catch((e: unknown) => e)
+      expect(error, bad).toBeInstanceOf(BackupError)
+      expect((error as Error).message, bad).toMatch(/adresse du relais/)
+      expect(await snapshot(db), bad).toEqual(before)
+    }
+    for (const ok of [null, 'https://relais.exemple.workers.dev', 'http://localhost:8787', 'http://127.0.0.1:8787']) {
+      const file = structuredClone(base)
+      file.settings.relayUrl = ok
+      await importData(db, JSON.stringify(file))
+      expect((await db.settings.get()).relayUrl).toBe(ok)
+    }
   })
 
   it('import replaces existing data and preserves the local api key', async () => {

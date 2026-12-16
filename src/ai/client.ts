@@ -9,23 +9,32 @@ const FATAL_STATUSES = [401, 403, 429]
 /**
  * Erreur du client IA. Les messages sont en français et ne contiennent jamais la clé d'accès.
  * `fatal` : inutile de relancer un appel (pas de clé, hors connexion, clé refusée, limite atteinte).
- * `reason: 'format'` : réponse du modèle illisible (pas de résultat d'outil, schéma non respecté) ; un nouvel
+ * `reason: 'budget'` : le nombre d'appels autorisés pour une action est épuisé (fatal). `reason: 'format'` : réponse du modèle illisible (pas de résultat d'outil, schéma non respecté) ; un nouvel
  * essai est utile, ce n'est pas fatal.
  */
 export class AiError extends Error {
   kind: AiErrorKind
   fatal: boolean
   status?: number
-  reason?: 'format'
-  constructor(kind: AiErrorKind, message: string, options?: { cause?: unknown; status?: number; reason?: 'format' }) {
+  reason?: 'format' | 'budget'
+  constructor(
+    kind: AiErrorKind,
+    message: string,
+    options?: { cause?: unknown; status?: number; reason?: 'format' | 'budget'; fatal?: boolean },
+  ) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined)
     this.name = 'AiError'
     this.kind = kind
     if (options?.status !== undefined) this.status = options.status
     if (options?.reason) this.reason = options.reason
-    this.fatal = kind === 'no-key' || kind === 'offline' || (options?.status !== undefined && FATAL_STATUSES.includes(options.status))
+    this.fatal =
+      options?.fatal ??
+      (kind === 'no-key' || kind === 'offline' || (options?.status !== undefined && FATAL_STATUSES.includes(options.status)))
   }
 }
+
+/** Message affiché quand le budget d'appels d'une action est épuisé. */
+export const BUDGET_MESSAGE = "Trop d'essais : la génération a été arrêtée pour limiter les coûts. Réessayez ou ajustez vos réglages."
 
 export interface AiClient {
   /** Appelle le modèle en forçant l'outil `toolName` et renvoie son entrée validée par `schema`. */

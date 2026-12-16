@@ -12,6 +12,7 @@ describe('db', () => {
       relayUrl: null,
       relayToken: null,
       model: 'claude-sonnet-5-5',
+      excludedAllergens: [],
     })
   })
 
@@ -19,7 +20,7 @@ describe('db', () => {
     const db = await openDb(uniqueDbName())
     await db.settings.set({ apiKey: 'k', band: '6-8' })
     await db.settings.set({ model: 'autre' })
-    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: 'k', relayUrl: null, relayToken: null, model: 'autre' })
+    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: 'k', relayUrl: null, relayToken: null, model: 'autre', excludedAllergens: [] })
   })
 
   it('recipes put, all and remove', async () => {
@@ -83,6 +84,35 @@ describe('db', () => {
     expect(await db.weeks.recentRecipeIds('2027-01-04', 0)).toHaveLength(0)
   })
 
+  it('recentTitles returns the titles of the recent weeks, de-duplicated, with the same window as recentRecipeIds', async () => {
+    const db = await openDb(uniqueDbName())
+    const mondays = ['2026-11-30', '2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28']
+    for (const [i, monday] of mondays.entries()) await db.weeks.put(makeWeek(monday, `w${i + 1}`))
+    const titles = await db.weeks.recentTitles('2027-01-04', 4)
+    expect(titles).toHaveLength(4 * 12 * 2)
+    expect(new Set(titles).size).toBe(titles.length)
+    expect(titles.some((t) => t.startsWith('Recette w1-'))).toBe(false)
+    for (const tag of ['w2', 'w3', 'w4', 'w5']) expect(titles.some((t) => t.startsWith(`Recette ${tag}-`))).toBe(true)
+  })
+
+  it('recentTitles excludes the week at beforeISO itself and later weeks, and de-duplicates across weeks', async () => {
+    const db = await openDb(uniqueDbName())
+    await db.weeks.put(makeWeek('2026-12-07', 'x'))
+    await db.weeks.put(makeWeek('2026-12-14', 'x'))
+    await db.weeks.put(makeWeek('2026-12-21', 'later'))
+    const titles = await db.weeks.recentTitles('2026-12-21', 4)
+    expect(titles).toHaveLength(12 * 2)
+    expect(titles.every((t) => t.startsWith('Recette x-'))).toBe(true)
+    expect(await db.weeks.recentTitles('2026-12-21', 0)).toEqual([])
+    expect(await db.weeks.recentTitles('2027-01-04', 1)).toEqual([])
+  })
+
+  it('settings excludedAllergens persist', async () => {
+    const db = await openDb(uniqueDbName())
+    await db.settings.set({ excludedAllergens: ['gluten', 'lait'] })
+    expect((await db.settings.get()).excludedAllergens).toEqual(['gluten', 'lait'])
+  })
+
   it('images put and get round-trip a Blob', async () => {
     const db = await openDb(uniqueDbName())
     await db.images.put('img1', new Blob(['bonjour'], { type: 'image/png' }))
@@ -96,7 +126,7 @@ describe('db', () => {
   it('settings set ignores undefined values', async () => {
     const db = await openDb(uniqueDbName())
     await db.settings.set({ model: undefined, band: '6-8' })
-    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: null, relayUrl: null, relayToken: null, model: 'claude-sonnet-5-5' })
+    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: null, relayUrl: null, relayToken: null, model: 'claude-sonnet-5-5', excludedAllergens: [] })
     await db.settings.set({ model: 'm', apiKey: 'k' })
     await db.settings.set({ model: undefined, apiKey: undefined })
     expect(await db.settings.get()).toMatchObject({ model: 'm', apiKey: 'k' })
@@ -125,7 +155,16 @@ describe('db', () => {
     expect(after.recipes.map((r) => r.id)).toEqual(['new'])
     expect(after.weeks.map((w) => w.mondayISO)).toEqual(['2026-12-21'])
     expect(Object.keys(after.images)).toEqual(['newimg'])
-    expect(after.settings).toEqual({ band: '24-36', apiKey: 'secret', relayUrl: null, relayToken: null, model: 'm' })
+    expect(after.settings).toEqual({ band: '24-36', apiKey: 'secret', relayUrl: null, relayToken: null, model: 'm', excludedAllergens: [] })
+  })
+
+  it('replaceAll applies the given excludedAllergens, and keeps the local ones when absent', async () => {
+    const db = await seeded()
+    await db.settings.set({ excludedAllergens: ['lait'] })
+    await db.replaceAll(replacement([makeWeek('2026-12-21', 'new')]))
+    expect((await db.settings.get()).excludedAllergens).toEqual(['lait'])
+    await db.replaceAll({ ...replacement([makeWeek('2026-12-21', 'new')]), settings: { band: '6-8', relayUrl: null, model: 'm', excludedAllergens: ['oeuf'] } })
+    expect((await db.settings.get()).excludedAllergens).toEqual(['oeuf'])
   })
 
   it('replaceAll keeps the local relay token', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Food } from './types'
 import {
+  eatingMonday,
   isFrozenSubstitute,
   isInSeason,
   planningMonday,
@@ -36,6 +37,30 @@ describe('seasonMonthOf', () => {
     for (const bad of ['2026-13-01', '2026-00-10', 'abc', '', '2026-12-99', '2026-12-00', '2026-02-30', '2026-1-4', '2026-12-14T00:00']) {
       expect(() => seasonMonthOf(bad), bad).toThrow()
     }
+  })
+})
+
+describe('eatingMonday (local time)', () => {
+  it('Monday gives that same Monday', () => {
+    expect(eatingMonday(new Date(2026, 11, 14, 0, 5))).toBe('2026-12-14')
+  })
+  it('Tuesday to Saturday give the Monday of the week', () => {
+    expect(eatingMonday(new Date(2026, 11, 15))).toBe('2026-12-14')
+    expect(eatingMonday(new Date(2026, 11, 19, 23, 59))).toBe('2026-12-14')
+  })
+  it('Sunday gives null', () => {
+    expect(eatingMonday(new Date(2026, 11, 13))).toBeNull()
+    expect(eatingMonday(new Date(2026, 11, 20, 12))).toBeNull()
+  })
+  it('crosses month and year boundaries', () => {
+    expect(eatingMonday(new Date(2027, 0, 2))).toBe('2026-12-28') // Saturday
+    expect(eatingMonday(new Date(2027, 0, 1))).toBe('2026-12-28') // Friday
+    expect(eatingMonday(new Date(2027, 0, 4))).toBe('2027-01-04') // Monday
+    expect(eatingMonday(new Date(2026, 2, 1))).toBe(null) // Sunday 1 March 2026
+    expect(eatingMonday(new Date(2026, 2, 4))).toBe('2026-03-02')
+  })
+  it('throws on an invalid date', () => {
+    expect(() => eatingMonday(new Date(NaN))).toThrow()
   })
 })
 

@@ -31,6 +31,18 @@ export function planningMonday(now: Date): string {
   return `${monday.getFullYear()}-${pad(monday.getMonth() + 1)}-${pad(monday.getDate())}`
 }
 
+/**
+ * Lundi de la semaine EN COURS (celle que l'on mange), en HEURE LOCALE : du lundi au samedi, le lundi de
+ * la semaine ; le dimanche, `null` (la semaine suivante n'a pas commencé et la précédente est finie).
+ */
+export function eatingMonday(now: Date): string | null {
+  if (Number.isNaN(now.getTime())) throw new Error('Date invalide')
+  const day = now.getDay() // 0 = dimanche
+  if (day === 0) return null
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (day - 1))
+  return `${monday.getFullYear()}-${pad(monday.getMonth() + 1)}-${pad(monday.getDate())}`
+}
+
 export function isInSeason(food: Food, month: number): boolean {
   return food.seasonMonths === 'all' || food.seasonMonths.includes(month)
 }

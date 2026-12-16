@@ -1,4 +1,4 @@
-import { AiError } from '../ai/client'
+import { AiError, BUDGET_MESSAGE } from '../ai/client'
 import { WeekIncompleteError } from '../domain/planner'
 
 export const NO_KEY_MESSAGE = "Ajoutez votre clé d'accès à l'IA dans Réglages."
@@ -28,6 +28,7 @@ export function describeGenerationError(e: unknown): string {
     return [head, ...reasons].join('\n')
   }
   if (e instanceof AiError) {
+    if (e.reason === 'budget') return BUDGET_MESSAGE
     if (e.kind === 'no-key') return NO_KEY_MESSAGE
     if (e.kind === 'offline') return OFFLINE_MESSAGE
     if (e.status === 401 || e.status === 403) return INVALID_KEY_MESSAGE

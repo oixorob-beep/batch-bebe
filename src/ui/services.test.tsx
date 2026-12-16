@@ -7,7 +7,9 @@ import { openDb, type Db } from '../db/db'
 import { makeRecipe, makeWeek, uniqueDbName } from '../db/fixtures'
 import {
   AppStateProvider,
+  createDefaultServices,
   lazyDb,
+  requestPersistentStorage,
   ServicesProvider,
   useAppState,
   usePhotoUrl,
@@ -222,5 +224,157 @@ describe('AppStateProvider dbError', () => {
     render(<ErrorProbe />, { wrapper: wrapperFor(await makeServices()) })
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
     expect(screen.getByTestId('error')).toHaveTextContent('none')
+  })
+})
+
+describe('AppStateProvider: current week, date rollover and generation', () => {
+  function WeeksProbe() {
+    const { planningWeek, week, currentWeek, loading } = useAppState()
+    return (
+      <div>
+        <p data-testid="loading">{String(loading)}</p>
+        <p data-testid="planning">{planningWeek?.mondayISO ?? 'none'}</p>
+        <p data-testid="alias">{week?.mondayISO ?? 'none'}</p>
+        <p data-testid="current">{currentWeek?.mondayISO ?? 'none'}</p>
+      </div>
+    )
+  }
+
+  const clockServices = async (clock: { date: Date }): Promise<Services> => {
+    const services = await makeServices()
+    return { ...services, now: () => clock.date }
+  }
+
+  it('loads the planning week AND the week being eaten (Monday to Saturday)', async () => {
+    const clock = { date: new Date(2026, 11, 16, 10) } // Wednesday: eating Monday 14, planning Monday 21
+    const services = await clockServices(clock)
+    await services.db.weeks.put(makeWeek('2026-12-14', 'cur'))
+    await services.db.weeks.put(makeWeek('2026-12-21', 'next'))
+    render(<WeeksProbe />, { wrapper: wrapperFor(services) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    expect(screen.getByTestId('current')).toHaveTextContent('2026-12-14')
+    expect(screen.getByTestId('planning')).toHaveTextContent('2026-12-21')
+    expect(screen.getByTestId('alias')).toHaveTextContent('2026-12-21')
+  })
+
+  it('has no current week on Sunday, and none when nothing is stored for it', async () => {
+    const sunday = await clockServices({ date: new Date(2026, 11, 13, 10) })
+    await sunday.db.weeks.put(makeWeek('2026-12-14', 'next'))
+    const first = render(<WeeksProbe />, { wrapper: wrapperFor(sunday) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    expect(screen.getByTestId('current')).toHaveTextContent('none')
+    expect(screen.getByTestId('planning')).toHaveTextContent('2026-12-14')
+    first.unmount()
+
+    const tuesday = await clockServices({ date: new Date(2026, 11, 15, 10) })
+    render(<WeeksProbe />, { wrapper: wrapperFor(tuesday) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    expect(screen.getByTestId('current')).toHaveTextContent('none')
+  })
+
+  it('reloads both weeks when the app becomes visible on another day, and not otherwise', async () => {
+    const clock = { date: new Date(2026, 11, 19, 21) } // Saturday evening: eating 14, planning 21
+    const services = await clockServices(clock)
+    await services.db.weeks.put(makeWeek('2026-12-14', 'cur'))
+    await services.db.weeks.put(makeWeek('2026-12-21', 'next'))
+    await services.db.weeks.put(makeWeek('2026-12-28', 'later'))
+    const get = vi.spyOn(services.db.weeks, 'get')
+    render(<WeeksProbe />, { wrapper: wrapperFor(services) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    expect(screen.getByTestId('current')).toHaveTextContent('2026-12-14')
+    const callsBefore = get.mock.calls.length
+
+    // Same day: no reload.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(get.mock.calls.length).toBe(callsBefore)
+
+    // Monday morning: the planned week becomes the current one.
+    clock.date = new Date(2026, 11, 21, 8)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(screen.getByTestId('current')).toHaveTextContent('2026-12-21'))
+    expect(screen.getByTestId('planning')).toHaveTextContent('2026-12-28')
+  })
+
+  it('runGeneration refuses to start while a job runs, exposes generating and the target, and clears them', async () => {
+    const services = await makeServices()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { result } = renderHook(() => useAppState(), { wrapper: wrapperFor(services) })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.generating).toBe(false)
+
+    let first!: Promise<boolean>
+    act(() => {
+      first = result.current.runGeneration(() => gate, { kind: 'meal', index: 3 })
+    })
+    expect(result.current.generating).toBe(true)
+    expect(result.current.generationTarget).toEqual({ kind: 'meal', index: 3 })
+
+    const second = vi.fn(async () => {})
+    let started: boolean | undefined
+    await act(async () => {
+      started = await result.current.runGeneration(second)
+    })
+    expect(started).toBe(false)
+    expect(second).not.toHaveBeenCalled()
+
+    await act(async () => {
+      release()
+      expect(await first).toBe(true)
+    })
+    expect(result.current.generating).toBe(false)
+    expect(result.current.generationTarget).toBeNull()
+  })
+
+  it('clears generating even when the job throws, and clears the previous error when a new job starts', async () => {
+    const services = await makeServices()
+    const { result } = renderHook(() => useAppState(), { wrapper: wrapperFor(services) })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.setGenerationError('ancienne erreur'))
+    expect(result.current.generationError).toBe('ancienne erreur')
+    await act(async () => {
+      await result.current.runGeneration(async () => {
+        throw new Error('boom')
+      }).catch(() => undefined)
+    })
+    expect(result.current.generating).toBe(false)
+    expect(result.current.generationError).toBeNull()
+  })
+})
+
+describe('requestPersistentStorage', () => {
+  it('asks the browser once, without waiting, and swallows a rejection', async () => {
+    const persist = vi.fn(async () => {
+      throw new Error('refusé')
+    })
+    expect(() => requestPersistentStorage({ persist } as unknown as StorageManager)).not.toThrow()
+    expect(persist).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+  })
+
+  it('tolerates a missing storage API or a synchronous throw', () => {
+    expect(() => requestPersistentStorage(undefined)).not.toThrow()
+    expect(() => requestPersistentStorage({} as StorageManager)).not.toThrow()
+    const persist = vi.fn(() => {
+      throw new Error('sync')
+    })
+    expect(() => requestPersistentStorage({ persist } as unknown as StorageManager)).not.toThrow()
+  })
+
+  it('createDefaultServices requests persistent storage at startup', () => {
+    const persist = vi.fn(async () => true)
+    vi.stubGlobal('navigator', { ...globalThis.navigator, storage: { persist } })
+    try {
+      createDefaultServices()
+      expect(persist).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

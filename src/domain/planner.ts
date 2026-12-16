@@ -54,6 +54,10 @@ export interface ComposeInput {
   generator: RecipeGenerator
   /** Hasard injectable (tests) ; `Math.random` par défaut. */
   rng?: () => number
+  /** Titres à ne pas reprendre (semaines récentes, semaine remplacée) : transmis au générateur, sans doublon. */
+  avoidTitles?: string[]
+  /** Allergènes exclus (réglage) : appliqués à la validation des recettes de la bibliothèque et générées. */
+  excludedAllergens?: string[]
 }
 
 export class WeekIncompleteError extends Error {
@@ -149,6 +153,7 @@ interface FillParams {
   excludedIds: Set<string>
   /** Titres à éviter côté générateur (historique, recettes remplacées). */
   excludedTitles: string[]
+  excludedAllergens: string[]
   generator: RecipeGenerator
   rng: () => number
 }
@@ -276,7 +281,7 @@ async function fill(p: FillParams): Promise<FillResult> {
   const complete = (): boolean => mains.every((m) => m !== null) && fruits.every((f) => f !== null)
 
   const libraryFill = (allowFrozen: boolean): void => {
-    const ctx = { band: p.band, month: p.month, foods: p.foods, allowFrozen }
+    const ctx = { band: p.band, month: p.month, foods: p.foods, allowFrozen, excludedAllergens: p.excludedAllergens }
     const valid = p.library.filter((r) => validateRecipe(r, ctx).length === 0)
 
     p.positions.forEach((pos, idx) => {
@@ -316,7 +321,7 @@ async function fill(p: FillParams): Promise<FillResult> {
   }
 
   const generate = async (allowFrozen: boolean): Promise<void> => {
-    const ctx = { band: p.band, month: p.month, foods: p.foods, allowFrozen }
+    const ctx = { band: p.band, month: p.month, foods: p.foods, allowFrozen, excludedAllergens: p.excludedAllergens }
     const tasks: Task[] = [
       ...mains.flatMap((m, idx) => (m === null ? [{ kind: 'main' as const, idx }] : [])),
       ...fruits.flatMap((f, idx) => (f === null ? [{ kind: 'fruit' as const, idx }] : [])),
@@ -431,6 +436,8 @@ const titlesOf = (library: Recipe[], ids: Iterable<string>): string[] => {
   return library.filter((r) => wanted.has(r.id)).map((r) => r.title)
 }
 
+const dedupe = (titles: string[]): string[] => [...new Set(titles)]
+
 /**
  * Compose les 12 repas (lundi à samedi, midi et soir ; plat + fruit). La saison est celle du mois du LUNDI
  * (seasonMonthOf). Lève WeekIncompleteError (avec le nombre de repas manquants) si la semaine ne peut pas
@@ -447,7 +454,8 @@ export async function composeWeek(input: ComposeInput): Promise<Week> {
     foods: input.foods,
     library: uniqueById(input.library),
     excludedIds: new Set(input.history),
-    excludedTitles: titlesOf(input.library, input.history),
+    excludedTitles: dedupe([...titlesOf(input.library, input.history), ...(input.avoidTitles ?? [])]),
+    excludedAllergens: input.excludedAllergens ?? [],
     generator: input.generator,
     rng: input.rng ?? Math.random,
   })
@@ -486,7 +494,13 @@ export async function replaceMeal(week: Week, index: number, input: ComposeInput
     foods: input.foods,
     library: uniqueById(input.library),
     excludedIds: new Set([...input.history, old.main.id, old.fruit.id]),
-    excludedTitles: [...titlesOf(input.library, input.history), old.main.title, old.fruit.title],
+    excludedTitles: dedupe([
+      ...titlesOf(input.library, input.history),
+      ...(input.avoidTitles ?? []),
+      old.main.title,
+      old.fruit.title,
+    ]),
+    excludedAllergens: input.excludedAllergens ?? [],
     generator: input.generator,
     rng: input.rng ?? Math.random,
   })

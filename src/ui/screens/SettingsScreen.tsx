@@ -3,6 +3,7 @@ import {
   Archive,
   Baby,
   BookPlus,
+  ShieldAlert,
   Check,
   Download,
   Eye,
@@ -15,7 +16,7 @@ import {
   Upload,
   type LucideIcon,
 } from 'lucide-react'
-import { useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { AiError } from '../../ai/client'
 import { Button } from '../../components/ui/button'
 import {
@@ -29,6 +30,7 @@ import {
 import { Input } from '../../components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select'
 import { Textarea } from '../../components/ui/textarea'
+import { ALLERGENS } from '../../data/allergens'
 import { DATA_STATUS } from '../../data/sources'
 import { BackupError, exportData, importData } from '../../db/backup'
 import { DEFAULT_SETTINGS, type Settings } from '../../db/db'
@@ -37,6 +39,7 @@ import { planningMonday, seasonMonthOf } from '../../domain/season'
 import type { AgeBandId, Recipe } from '../../domain/types'
 import { importRecipe, type ImportInput } from '../../import/importRecipe'
 import { fetchImage, fetchPage, RelayError } from '../../import/relayClient'
+import { isAllowedRelayUrl, RELAY_ADDRESS_ERROR } from '../../import/relayUrl'
 import { describeGenerationError, NO_KEY_MESSAGE } from '../errors'
 import { useAppState, useServices } from '../services'
 import { RecipeThumb } from '../visuals'
@@ -53,8 +56,6 @@ const TOKEN_HELP = "Le jeton reste sur cet appareil et n'est jamais inclus dans 
 /** Taille maximale d'un fichier de sauvegarde accepté (lu en mémoire). */
 const MAX_BACKUP_BYTES = 20 * 1024 * 1024
 const BACKUP_TOO_BIG = 'Ce fichier est trop volumineux pour être une sauvegarde.'
-const RELAY_ADDRESS_ERROR =
-  "L'adresse du relais doit commencer par https:// (ou http://localhost pour un essai sur cet ordinateur)."
 const RELAY_MISSING = "Ajoutez l'adresse du relais ci-dessus."
 const NO_RECIPE_MESSAGE = "Aucune recette n'a été trouvée sur cette page."
 const IMPORT_FAILED = "L'import a échoué."
@@ -82,19 +83,6 @@ function dataStatusLine(): string {
 }
 
 // --- Aides -------------------------------------------------------------------------------------
-
-/** Le relais n'est joignable qu'en https, ou en http sur cet ordinateur (développement). */
-function isAllowedRelayUrl(value: string): boolean {
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    return false
-  }
-  if (url.username || url.password) return false
-  if (url.protocol === 'https:') return url.hostname !== ''
-  return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
-}
 
 const isHttpUrl = (value: string): boolean => {
   try {
@@ -362,6 +350,30 @@ export function SettingsScreen() {
     }
   }
 
+  // --- Allergènes à exclure
+  const [allergenStatus, setAllergenStatus] = useState('')
+  const [allergenError, setAllergenError] = useState<string | null>(null)
+  /** Dernière sélection demandée : deux appuis rapides s'enchaînent sans écraser l'un l'autre. */
+  const latestAllergens = useRef<string[] | null>(null)
+  useEffect(() => {
+    latestAllergens.current = null // les réglages ont changé (import de sauvegarde...) : on repart de leur valeur
+  }, [settings.excludedAllergens])
+
+  async function toggleAllergen(id: string) {
+    const base = latestAllergens.current ?? settings.excludedAllergens
+    const next = ALLERGENS.map((a) => a.id).filter((a) => (a === id ? !base.includes(a) : base.includes(a)))
+    latestAllergens.current = next
+    setAllergenError(null)
+    setAllergenStatus('')
+    try {
+      await updateSettings({ excludedAllergens: next })
+      setAllergenStatus(SAVED)
+    } catch {
+      latestAllergens.current = null
+      setAllergenError(SAVE_FAILED)
+    }
+  }
+
   // --- Import d'une recette
   const [url, setUrl] = useState('')
   const [pasted, setPasted] = useState('')
@@ -403,7 +415,13 @@ export function SettingsScreen() {
       } else {
         input = { kind: 'text', text }
       }
-      const ctx = { band: current.band, month: seasonMonthOf(planningMonday(now())), foods, allowFrozen: true }
+      const ctx = {
+        band: current.band,
+        month: seasonMonthOf(planningMonday(now())),
+        foods,
+        allowFrozen: true,
+        excludedAllergens: current.excludedAllergens,
+      }
       const result = await importRecipe(aiFactory(current), input, ctx)
 
       if (result.ok) {
@@ -571,6 +589,38 @@ export function SettingsScreen() {
         {bandError && (
           <p role="alert" className="text-sm font-semibold text-morceaux-texte">
             {bandError}
+          </p>
+        )}
+      </Card>
+
+      <Card title="Allergènes à exclure" icon={ShieldAlert}>
+        <div role="group" aria-label="Allergènes à exclure" className="flex flex-wrap gap-2">
+          {ALLERGENS.map(({ id, label }) => {
+            const on = settings.excludedAllergens.includes(id)
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={on}
+                onClick={() => void toggleAllergen(id)}
+                className={cn(
+                  'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-4 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-sauge',
+                  on
+                    ? 'border-sauge bg-sauge text-white'
+                    : 'border-texte-secondaire/60 bg-fond text-encre hover:bg-lisse-fond',
+                )}
+              >
+                {on && <Check width={16} height={16} aria-hidden="true" />}
+                {label}
+              </button>
+            )
+          })}
+        </div>
+        <p className={HINT}>S&apos;applique aux prochaines compositions et aux imports.</p>
+        <SaveStatus>{allergenStatus}</SaveStatus>
+        {allergenError && (
+          <p role="alert" className="text-sm font-semibold text-morceaux-texte">
+            {allergenError}
           </p>
         )}
       </Card>

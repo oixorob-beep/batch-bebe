@@ -6,7 +6,7 @@ import type { GenerationRequest, RecipeGenerator } from '@/domain/planner'
 import { isFrozenSubstitute, isInSeason } from '@/domain/season'
 import type { AgeBandId, Food, Operation, Recipe, Texture } from '@/domain/types'
 import { validateRecipe, type ValidationContext, type Violation } from '@/domain/validate'
-import { AiError, type AiClient } from './client'
+import { AiError, BUDGET_MESSAGE, type AiClient } from './client'
 
 // --- Schéma du brouillon ----------------------------------------------------------------------
 
@@ -308,16 +308,46 @@ export async function generateRecipe(
   throw new GenerationFailedError(violations, maxAttempts)
 }
 
+/** Nombre maximal d'appels à l'IA pour UNE action de l'utilisateur (composer, régénérer, remplacer un repas). */
+export const DEFAULT_GENERATION_BUDGET = 60
+
+/** Budget partagé (mutable) : tous les générateurs d'une même action le décrémentent. */
+export interface GenerationBudget {
+  remaining: number
+}
+
+export const makeBudget = (calls = DEFAULT_GENERATION_BUDGET): GenerationBudget => ({ remaining: calls })
+
+/** Client qui décompte chaque appel réel (`callTool`) du budget ; épuisé, il lève une erreur fatale sans appeler l'IA. */
+function metered(ai: AiClient, budget: GenerationBudget): AiClient {
+  return {
+    callTool: (args) => {
+      if (budget.remaining <= 0) {
+        return Promise.reject(new AiError('api', BUDGET_MESSAGE, { reason: 'budget', fatal: true }))
+      }
+      budget.remaining -= 1
+      return ai.callTool(args)
+    },
+  }
+}
+
 /**
  * Générateur du planificateur. La première erreur fatale du client (pas de clé, hors connexion, clé refusée,
- * limite atteinte) est mémorisée et relancée telle quelle à chaque appel suivant, sans aucun appel réseau.
+ * limite atteinte, budget d'appels épuisé) est mémorisée et relancée telle quelle à chaque appel suivant, sans
+ * aucun appel réseau. `options.budget` : budget d'appels partagé par toute une action de l'utilisateur
+ * (60 appels par défaut, propre à ce générateur si aucun n'est fourni).
  */
-export function makeGenerator(ai: AiClient, base: Omit<ValidationContext, 'allowFrozen'>): RecipeGenerator {
+export function makeGenerator(
+  ai: AiClient,
+  base: Omit<ValidationContext, 'allowFrozen'>,
+  options: { budget?: GenerationBudget } = {},
+): RecipeGenerator {
+  const client = metered(ai, options.budget ?? makeBudget())
   let latched: AiError | null = null
   return async (req) => {
     if (latched) throw latched
     try {
-      return await generateRecipe(ai, req, { ...base, allowFrozen: req.allowFrozen })
+      return await generateRecipe(client, req, { ...base, allowFrozen: req.allowFrozen })
     } catch (error) {
       if (error instanceof AiError && error.fatal) latched ??= error
       throw error

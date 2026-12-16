@@ -1,7 +1,7 @@
 import { cn } from 'cn'
-import { Bookmark, Check, Loader2, RefreshCw, Sparkles } from 'lucide-react'
+import { Bookmark, Check, Loader2, RefreshCw, Snowflake, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { makeGenerator } from '../../ai/generate'
+import { makeBudget, makeGenerator, type GenerationBudget } from '../../ai/generate'
 import { Button } from '../../components/ui/button'
 import {
   Dialog,
@@ -14,10 +14,12 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select'
 import { AGE_BANDS } from '../../domain/ages'
 import { composeWeek, replaceMeal, WeekIncompleteError } from '../../domain/planner'
-import { planningMonday, seasonalHighlights, seasonMonthOf } from '../../domain/season'
-import type { AgeBandId, Meal, Recipe, Week } from '../../domain/types'
+import { eatingMonday, planningMonday, seasonalHighlights, seasonMonthOf } from '../../domain/season'
+import { defrostPlan } from '../../domain/storage'
+import type { AgeBandId, Day, Meal, Recipe, Week } from '../../domain/types'
+import { clearStoredBatchStep, hasStoredBatchStep } from '../batchProgress'
 import { describeGenerationError, NO_KEY_MESSAGE, SAVE_WEEK_MESSAGE } from '../errors'
-import { useAppState, usePhotoUrl, useServices } from '../services'
+import { useAppState, usePhotoUrl, useServices, type GenerationTarget } from '../services'
 import { RecipeThumb, TextureChip } from '../visuals'
 
 const BAND_IDS = Object.keys(AGE_BANDS) as AgeBandId[]
@@ -36,7 +38,13 @@ function shortDate(mondayISO: string): string {
 
 const DB_ERROR_ID = 'week-db-error'
 
-type Busy = { kind: 'week' } | { kind: 'meal'; index: number }
+type Busy = GenerationTarget
+
+type View = 'current' | 'next'
+
+/** Jour de la semaine (heure locale) d'une date : lundi à samedi, undefined le dimanche. */
+const DAY_BY_INDEX: (Day | undefined)[] = [undefined, 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi']
+const REPLACE_WARNING = 'Vos cases cochées et votre avancement dans la session seront réinitialisés.'
 
 function MealThumb({ recipe }: { recipe: Recipe }) {
   const { foods } = useAppState()
@@ -55,6 +63,7 @@ function MealRow({
   savedIds,
   busy,
   locked,
+  readOnly,
   onReplace,
   onKeep,
 }: {
@@ -65,6 +74,8 @@ function MealRow({
   busy: Busy | null
   /** Base indisponible : remplacer et garder restent visibles mais inactifs. */
   locked: boolean
+  /** Semaine en cours : lecture seule, ni « Remplacer » ni « Garder ». */
+  readOnly: boolean
   onReplace: (index: number) => void
   onKeep: (recipes: Recipe[]) => void
 }) {
@@ -84,53 +95,104 @@ function MealRow({
         </p>
         <p className="text-base leading-snug font-bold text-encre">{meal.main.title}</p>
         <p className="text-sm leading-snug text-texte-secondaire">{`+ ${meal.fruit.title}`}</p>
-        {unsaved.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => onKeep(unsaved)}
-            disabled={locked}
-            aria-describedby={locked ? DB_ERROR_ID : undefined}
-            aria-label={`Garder la recette du ${meal.day} ${meal.slot} : ${meal.main.title}`}
-            className="mt-1 -ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-sauge hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge disabled:opacity-50"
-          >
-            <Bookmark width={18} height={18} aria-hidden="true" />
-            Garder
-          </button>
-        ) : (
-          generated.length > 0 && (
-            <p className="mt-1 inline-flex items-center gap-1.5 text-sm font-semibold text-lisse-texte">
-              <Check width={16} height={16} aria-hidden="true" />
-              Gardée
-            </p>
-          )
-        )}
+        {!readOnly &&
+          (unsaved.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => onKeep(unsaved)}
+              disabled={locked}
+              aria-describedby={locked ? DB_ERROR_ID : undefined}
+              aria-label={`Garder la recette du ${meal.day} ${meal.slot} : ${meal.main.title}`}
+              className="mt-1 -ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-sauge hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge disabled:opacity-50"
+            >
+              <Bookmark width={18} height={18} aria-hidden="true" />
+              Garder
+            </button>
+          ) : (
+            generated.length > 0 && (
+              <p className="mt-1 inline-flex items-center gap-1.5 text-sm font-semibold text-lisse-texte">
+                <Check width={16} height={16} aria-hidden="true" />
+                Gardée
+              </p>
+            )
+          ))}
       </div>
-      <button
-        type="button"
-        onClick={() => onReplace(index)}
-        disabled={busy !== null || locked}
-        aria-describedby={locked ? DB_ERROR_ID : undefined}
-        aria-label={`Remplacer le repas du ${meal.day} ${meal.slot}`}
-        className="flex size-11 shrink-0 items-center justify-center rounded-full border border-bordure bg-fond text-sauge transition-colors hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge disabled:opacity-50"
-      >
-        <RefreshCw width={20} height={20} aria-hidden="true" className={cn(replacing && 'animate-spin')} />
-      </button>
+      {!readOnly && (
+        <button
+          type="button"
+          onClick={() => onReplace(index)}
+          disabled={busy !== null || locked}
+          aria-describedby={locked ? DB_ERROR_ID : undefined}
+          aria-label={`Remplacer le repas du ${meal.day} ${meal.slot}`}
+          className="flex size-11 shrink-0 items-center justify-center rounded-full border border-bordure bg-fond text-sauge transition-colors hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge disabled:opacity-50"
+        >
+          <RefreshCw width={20} height={20} aria-hidden="true" className={cn(replacing && 'animate-spin')} />
+        </button>
+      )}
     </li>
+  )
+}
+
+function ViewSwitch({ view, onChange }: { view: View; onChange: (view: View) => void }) {
+  const option = (id: View, label: string) => (
+    <button
+      type="button"
+      aria-pressed={view === id}
+      onClick={() => onChange(id)}
+      className={cn(
+        'min-h-11 rounded-full px-3 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-sauge',
+        view === id ? 'bg-sauge text-white' : 'text-texte-secondaire hover:bg-lisse-fond',
+      )}
+    >
+      {label}
+    </button>
+  )
+  return (
+    <div
+      role="group"
+      aria-label="Semaine affichée"
+      className="grid grid-cols-2 gap-1 rounded-full border border-bordure bg-carte p-1"
+    >
+      {option('current', 'Cette semaine')}
+      {option('next', 'Semaine prochaine')}
+    </div>
   )
 }
 
 export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
   const { db, now, aiFactory } = useServices()
-  const { week, settings, foods, loading, dbError, saveWeek, updateSettings } = useAppState()
+  const {
+    planningWeek,
+    currentWeek,
+    settings,
+    foods,
+    loading,
+    dbError,
+    generating,
+    generationTarget,
+    generationError,
+    runGeneration,
+    setGenerationError,
+    saveWeek,
+    updateSettings,
+  } = useAppState()
 
-  const [busy, setBusy] = useState<Busy | null>(null)
+  const [choice, setChoice] = useState<View | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pendingBand, setPendingBand] = useState<AgeBandId | null>(null)
+  const [confirmReplace, setConfirmReplace] = useState(false)
+  const proposalButton = useRef<HTMLButtonElement>(null)
   const [savedIds, setSavedIds] = useState<ReadonlySet<string>>(new Set())
-  const running = useRef(false)
+  // L'état de génération vit dans AppState : il survit à un changement d'onglet (démontage de cet écran).
+  const busy: Busy | null = generating ? (generationTarget ?? { kind: 'week' }) : null
   // Sans base de données, rien ne peut être composé ni gardé : les actions restent visibles mais inactives.
-  const locked = busy !== null || dbError !== null
+  const locked = generating || dbError !== null
   const lockedHint = dbError ? DB_ERROR_ID : undefined
+
+  const view: View = choice ?? (currentWeek ? 'current' : 'next')
+  const readOnly = view === 'current'
+  const week = readOnly ? currentWeek : planningWeek
+  const today = DAY_BY_INDEX[now().getDay()]
 
   // Recettes déjà gardées dans la bibliothèque (l'écran peut être remonté après un changement d'onglet).
   useEffect(() => {
@@ -146,75 +208,109 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
     }
   }, [db])
 
-  const mondayISO = week?.mondayISO ?? planningMonday(now())
-  const month = seasonMonthOf(mondayISO)
+  const mondayISO = readOnly
+    ? (currentWeek?.mondayISO ?? eatingMonday(now()))
+    : (planningWeek?.mondayISO ?? planningMonday(now()))
+  const month = seasonMonthOf(mondayISO ?? planningMonday(now()))
   const highlights = seasonalHighlights(month, foods, 4)
+  const defrostToday =
+    readOnly && currentWeek && today ? (defrostPlan(currentWeek.meals).find((g) => g.day === today)?.items ?? []) : []
 
   /**
    * Lance une génération (semaine ou repas) : sans clé, rien n'est appelé ; en cas d'erreur, rien n'est
-   * enregistré et la semaine affichée reste celle d'avant.
+   * enregistré et la semaine affichée reste celle d'avant. Une seule génération à la fois dans toute
+   * l'application (AppState.runGeneration) ; l'erreur est gardée dans AppState si l'écran est démonté.
+   * `onSaved` : nettoyage fait seulement une fois la nouvelle semaine enregistrée.
    */
-  async function generate(state: Busy, job: () => Promise<Week>) {
-    if (running.current || dbError) return
+  async function generate(target: Busy, job: () => Promise<Week>, onSaved?: () => void) {
+    if (generating || dbError) return
     setError(null)
     if (!settings.apiKey) {
       setError(NO_KEY_MESSAGE)
       return
     }
-    running.current = true
-    setBusy(state)
-    try {
+    await runGeneration(async () => {
       let next: Week
       try {
         next = await job()
       } catch (e) {
-        setError(describeGenerationError(e))
+        setGenerationError(describeGenerationError(e))
         return
       }
       try {
         await saveWeek(next)
       } catch {
-        setError(SAVE_WEEK_MESSAGE)
+        setGenerationError(SAVE_WEEK_MESSAGE)
+        return
       }
-    } finally {
-      running.current = false
-      setBusy(null)
-    }
+      onSaved?.()
+    }, target)
   }
 
-  async function context(forMonday: string, band: AgeBandId) {
-    const [library, history] = await Promise.all([db.recipes.all(), db.weeks.recentRecipeIds(forMonday, 4)])
-    const generator = makeGenerator(aiFactory({ ...settings, band }), {
+  async function context(forMonday: string, band: AgeBandId, budget: GenerationBudget, extraAvoid: string[] = []) {
+    const [library, history, recentTitles] = await Promise.all([
+      db.recipes.all(),
+      db.weeks.recentRecipeIds(forMonday, 4),
+      db.weeks.recentTitles(forMonday, 4),
+    ])
+    const excludedAllergens = settings.excludedAllergens
+    const generator = makeGenerator(
+      aiFactory({ ...settings, band }),
+      { band, month: seasonMonthOf(forMonday), foods, excludedAllergens },
+      { budget },
+    )
+    return {
+      mondayISO: forMonday,
       band,
-      month: seasonMonthOf(forMonday),
+      library,
+      history,
       foods,
-    })
-    return { mondayISO: forMonday, band, library, history, foods, generator }
+      generator,
+      excludedAllergens,
+      avoidTitles: [...new Set([...recentTitles, ...extraAvoid])],
+    }
   }
 
   /**
    * `differentFrom` : « Autre proposition » ne doit pas redonner la même semaine, donc les recettes de la
-   * semaine affichée rejoignent l'historique. Si la bibliothèque est trop petite pour cela, on retente une
-   * seule fois sans cette exclusion avant de signaler l'erreur.
+   * semaine affichée rejoignent l'historique (ids) et ses titres sont évités. Si la bibliothèque est trop
+   * petite pour cela, on retente une seule fois sans cette exclusion avant de signaler l'erreur. Le budget
+   * d'appels IA est unique pour toute l'action, nouvelle tentative comprise.
    */
-  const composeFor = (band: AgeBandId, differentFrom?: Week | null) =>
-    generate({ kind: 'week' }, async () => {
-      const input = await context(planningMonday(now()), band)
-      const current = differentFrom ? differentFrom.meals.flatMap((m) => [m.main.id, m.fruit.id]) : []
-      if (current.length === 0) return composeWeek(input)
-      try {
-        return await composeWeek({ ...input, history: [...input.history, ...current] })
-      } catch (e) {
-        if (e instanceof WeekIncompleteError) return composeWeek(input)
-        throw e
-      }
-    })
+  const composeFor = (band: AgeBandId, differentFrom?: Week | null) => {
+    const replaced = planningWeek
+    return generate(
+      { kind: 'week' },
+      async () => {
+        const budget = makeBudget()
+        const monday = planningMonday(now())
+        const currentTitles = differentFrom ? differentFrom.meals.flatMap((m) => [m.main.title, m.fruit.title]) : []
+        const input = await context(monday, band, budget, currentTitles)
+        const currentIds = differentFrom ? differentFrom.meals.flatMap((m) => [m.main.id, m.fruit.id]) : []
+        if (currentIds.length === 0) return composeWeek(input)
+        try {
+          return await composeWeek({ ...input, history: [...input.history, ...currentIds] })
+        } catch (e) {
+          if (e instanceof WeekIncompleteError) {
+            const without = new Set(currentTitles)
+            return composeWeek({ ...input, avoidTitles: input.avoidTitles.filter((t) => !without.has(t)) })
+          }
+          throw e
+        }
+      },
+      // La nouvelle semaine repart sans case cochée : l'avancement enregistré de l'ancienne n'a plus de sens.
+      () => {
+        if (replaced) clearStoredBatchStep(replaced.mondayISO)
+      },
+    )
+  }
 
   const replaceAt = (index: number) =>
-    week &&
-    generate({ kind: 'meal', index }, async () =>
-      replaceMeal(week, index, await context(week.mondayISO, week.band)),
-    )
+    planningWeek &&
+    generate({ kind: 'meal', index }, async () => {
+      const input = await context(planningWeek.mondayISO, planningWeek.band, makeBudget())
+      return replaceMeal(planningWeek, index, input)
+    })
 
   async function changeBand(value: string) {
     if (!isBandId(value) || value === settings.band) return
@@ -225,7 +321,7 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
       setError("Impossible d'enregistrer ce réglage.")
       return
     }
-    if (week) setPendingBand(value)
+    if (planningWeek) setPendingBand(value)
   }
 
   async function keep(recipes: Recipe[]) {
@@ -245,31 +341,52 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
     if (band) void composeFor(band)
   }
 
+  function confirmNewProposal() {
+    setConfirmReplace(false)
+    if (planningWeek) void composeFor(settings.band, planningWeek)
+  }
+
+  /** Cases cochées ou avancement enregistré dans la session : ce que le remplacement de la semaine effacerait. */
+  const loseProgress = planningWeek ? planningWeek.checked.length > 0 || hasStoredBatchStep(planningWeek.mondayISO) : false
+
   const days = week ? groupByDay(week.meals) : []
+  const shownError = error ?? generationError
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col gap-4">
       <header className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-texte-secondaire">{`Semaine du ${shortDate(mondayISO)}`}</p>
+          <p className="text-sm font-semibold text-texte-secondaire">
+            {mondayISO ? `Semaine du ${shortDate(mondayISO)}` : 'Aucune semaine en cours'}
+          </p>
           <h1 className="text-2xl font-extrabold text-encre">Vos 12 repas</h1>
         </div>
-        <Select value={settings.band} onValueChange={(v) => void changeBand(v)} disabled={locked || loading}>
-          <SelectTrigger
-            aria-label={`Tranche d'âge : ${AGE_BANDS[settings.band].label}`}
-            className="h-11 shrink-0 rounded-full border-sauge bg-sauge px-4 font-bold text-white shadow-none [&_svg:not([class*='text-'])]:text-white [&_svg]:opacity-100"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            {BAND_IDS.map((id) => (
-              <SelectItem key={id} value={id} className="min-h-11">
-                {AGE_BANDS[id].label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {readOnly ? (
+          week && (
+            <p className="shrink-0 rounded-full border border-sauge px-4 py-2.5 text-sm font-bold text-sauge">
+              {AGE_BANDS[week.band].label}
+            </p>
+          )
+        ) : (
+          <Select value={settings.band} onValueChange={(v) => void changeBand(v)} disabled={locked || loading}>
+            <SelectTrigger
+              aria-label={`Tranche d'âge : ${AGE_BANDS[settings.band].label}`}
+              className="h-11 shrink-0 rounded-full border-sauge bg-sauge px-4 font-bold text-white shadow-none [&_svg:not([class*='text-'])]:text-white [&_svg]:opacity-100"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {BAND_IDS.map((id) => (
+                <SelectItem key={id} value={id} className="min-h-11">
+                  {AGE_BANDS[id].label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </header>
+
+      <ViewSwitch view={view} onChange={setChoice} />
 
       {highlights.length > 0 && (
         <ul aria-label="De saison ce mois-ci" className="flex flex-wrap gap-2">
@@ -284,7 +401,7 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
         </ul>
       )}
 
-      {week && week.band !== settings.band && (
+      {!readOnly && week && week.band !== settings.band && (
         <p className="rounded-[16px] border border-bordure bg-carte px-4 py-3 text-sm text-texte-secondaire">
           {`Cette semaine a été composée pour ${AGE_BANDS[week.band].label}`}
         </p>
@@ -314,12 +431,12 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
         </div>
       )}
 
-      {error && (
+      {shownError && (
         <div
           role="alert"
           className="rounded-[16px] border border-morceaux-texte/30 bg-morceaux-fond px-4 py-3 text-sm font-semibold whitespace-pre-line text-morceaux-texte"
         >
-          {error}
+          {shownError}
         </div>
       )}
 
@@ -329,7 +446,24 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
         </p>
       )}
 
-      {!loading && !week && (
+      {!loading && !week && readOnly && (
+        <section className="flex flex-col items-center gap-3 rounded-[16px] border border-bordure bg-carte p-6 text-center">
+          <h2 className="text-lg font-extrabold text-encre">Pas de semaine en cours</h2>
+          <p className="text-texte-secondaire">
+            La semaine en cours s&apos;affiche ici du lundi au samedi, une fois composée la semaine d&apos;avant.
+          </p>
+          <Button
+            size="lg"
+            variant="outline"
+            onClick={() => setChoice('next')}
+            className="rounded-full border-sauge font-bold text-sauge"
+          >
+            Voir la semaine prochaine
+          </Button>
+        </section>
+      )}
+
+      {!loading && !week && !readOnly && (
         <section className="flex flex-col items-center gap-3 rounded-[16px] border border-bordure bg-carte p-6 text-center">
           <Sparkles width={32} height={32} aria-hidden="true" className="text-abricot" />
           <h2 className="text-lg font-extrabold text-encre">Composez votre première semaine</h2>
@@ -348,44 +482,81 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
         </section>
       )}
 
+      {defrostToday.length > 0 && (
+        <section
+          aria-labelledby="defrost-today-title"
+          className="rounded-[16px] border border-bordure bg-lisse-fond p-4 text-lisse-texte"
+        >
+          <h2 id="defrost-today-title" className="mb-2 flex items-center gap-2 text-lg font-extrabold">
+            <Snowflake width={20} height={20} aria-hidden="true" />À sortir du congélateur aujourd&apos;hui
+          </h2>
+          <ul className="flex flex-col gap-1 text-base font-semibold">
+            {defrostToday.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {week && (
         <>
-          {days.map(({ day, meals }) => (
-            <article key={day} className="rounded-[16px] border border-bordure bg-carte p-4">
-              <h2 className="mb-3 text-lg font-extrabold text-encre">{capitalise(day)}</h2>
-              <ul>
-                {meals.map(({ meal, index }) => (
-                  <MealRow
-                    key={`${meal.day}-${meal.slot}`}
-                    meal={meal}
-                    index={index}
-                    band={week.band}
-                    savedIds={savedIds}
-                    busy={busy}
-                    locked={dbError !== null}
-                    onReplace={(i) => void replaceAt(i)}
-                    onKeep={(recipes) => void keep(recipes)}
-                  />
-                ))}
-              </ul>
-            </article>
-          ))}
+          {days.map(({ day, meals }) => {
+            const isToday = readOnly && day === today
+            return (
+              <article
+                key={day}
+                aria-current={isToday ? 'date' : undefined}
+                className={cn(
+                  'rounded-[16px] border bg-carte p-4',
+                  isToday ? 'border-sauge ring-2 ring-sauge' : 'border-bordure',
+                )}
+              >
+                <h2 className="mb-3 flex items-center gap-2 text-lg font-extrabold text-encre">
+                  {capitalise(day)}
+                  {isToday && (
+                    <span className="rounded-full bg-sauge px-2.5 py-0.5 text-xs font-bold text-white">
+                      Aujourd&apos;hui
+                    </span>
+                  )}
+                </h2>
+                <ul>
+                  {meals.map(({ meal, index }) => (
+                    <MealRow
+                      key={`${meal.day}-${meal.slot}`}
+                      meal={meal}
+                      index={index}
+                      band={week.band}
+                      savedIds={savedIds}
+                      busy={busy}
+                      locked={dbError !== null}
+                      readOnly={readOnly}
+                      onReplace={(i) => void replaceAt(i)}
+                      onKeep={(recipes) => void keep(recipes)}
+                    />
+                  ))}
+                </ul>
+              </article>
+            )
+          })}
 
-          <div className="flex flex-col gap-3 pt-2">
-            <Button size="lg" onClick={onStartSession} className="rounded-full font-bold">
-              Lancer la session du dimanche
-            </Button>
-            <Button
-              size="lg"
-              variant="outline"
-              onClick={() => void composeFor(settings.band, week)}
-              disabled={locked}
-              aria-describedby={lockedHint}
-              className="rounded-full border-sauge font-bold text-sauge"
-            >
-              Autre proposition
-            </Button>
-          </div>
+          {!readOnly && (
+            <div className="flex flex-col gap-3 pt-2">
+              <Button size="lg" onClick={onStartSession} className="rounded-full font-bold">
+                Lancer la session du dimanche
+              </Button>
+              <Button
+                ref={proposalButton}
+                size="lg"
+                variant="outline"
+                onClick={() => setConfirmReplace(true)}
+                disabled={locked}
+                aria-describedby={lockedHint}
+                className="rounded-full border-sauge font-bold text-sauge"
+              >
+                Autre proposition
+              </Button>
+            </div>
+          )}
         </>
       )}
 
@@ -396,6 +567,7 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
             <DialogDescription>
               Les 12 repas seront recomposés pour cette tranche d&apos;âge. Vous pouvez aussi garder la semaine
               actuelle.
+              {loseProgress && ` ${REPLACE_WARNING}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -404,6 +576,32 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
             </Button>
             <Button onClick={confirmRegeneration} className="rounded-full font-bold">
               Régénérer
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmReplace} onOpenChange={setConfirmReplace}>
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            // Pas de DialogTrigger : on rend le focus au bouton qui a ouvert la confirmation.
+            event.preventDefault()
+            proposalButton.current?.focus()
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Remplacer cette semaine par une nouvelle proposition ?</DialogTitle>
+            <DialogDescription>
+              Les 12 repas seront recomposés.
+              {loseProgress && ` ${REPLACE_WARNING}`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmReplace(false)} className="rounded-full">
+              Garder cette semaine
+            </Button>
+            <Button onClick={confirmNewProposal} className="rounded-full font-bold">
+              Remplacer
             </Button>
           </DialogFooter>
         </DialogContent>

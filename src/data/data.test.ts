@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ALLERGENS } from './allergens'
 import { FOODS } from './foods'
 import { PAIRINGS } from './pairings'
 import * as lucide from 'lucide-react'
@@ -167,5 +168,14 @@ describe('reference data', () => {
       expect(PORTION_RANGES[band]['herbe-epice']).toEqual({ minG: 0.1, maxG: 5 })
       expect(PORTION_RANGES[band].autre).toEqual({ minG: 1, maxG: 15 })
     }
+  })
+
+  it('the allergen vocabulary covers every allergen used by the foods, with unique ids and labels', () => {
+    const ids = ALLERGENS.map((a) => a.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(new Set(ALLERGENS.map((a) => a.label)).size).toBe(ids.length)
+    const used = new Set(FOODS.flatMap((f) => f.allergens))
+    for (const allergen of used) expect(ids, allergen).toContain(allergen)
+    for (const id of ids) expect(used.has(id), id).toBe(true)
   })
 })

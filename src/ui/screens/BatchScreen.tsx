@@ -5,6 +5,7 @@ import { Button } from '../../components/ui/button'
 import { buildBatchSequence, type BatchStep, type MealRef } from '../../domain/batch'
 import { defrostPlan } from '../../domain/storage'
 import type { Day, Food, Slot, Week } from '../../domain/types'
+import { STEP_PREFIX, stepKey } from '../batchProgress'
 import { useAppState } from '../services'
 import { Pictogram, PICTOGRAMS } from '../visuals'
 
@@ -33,9 +34,6 @@ const shortMeal = (m: MealRef): string => `${DAY_SHORT[m.day]} ${SLOT_LABEL[m.sl
 const longMeal = (m: MealRef): string => `${m.day.charAt(0).toUpperCase()}${m.day.slice(1)} ${SLOT_LABEL[m.slot]}`
 
 // --- Position persistée -------------------------------------------------------------------------
-
-const STEP_PREFIX = 'batch-bebe:batch-step:'
-const stepKey = (mondayISO: string): string => `${STEP_PREFIX}${mondayISO}`
 
 /** Signature courte du déroulé : change dès qu'une étape apparaît, disparaît ou change de place. */
 const signatureOf = (steps: BatchStep[]): string => steps.map((s) => s.id).join('|')

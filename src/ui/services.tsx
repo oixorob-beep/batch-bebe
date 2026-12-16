@@ -4,13 +4,14 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
 import { createAiClient, type AiClient } from '../ai/client'
 import { FOODS } from '../data/foods'
 import { DEFAULT_SETTINGS, openDb, type Db, type Settings } from '../db/db'
-import { planningMonday } from '../domain/season'
+import { eatingMonday, planningMonday } from '../domain/season'
 import type { Food, Recipe, Week } from '../domain/types'
 import { DB_UNAVAILABLE_MESSAGE } from './errors'
 
@@ -46,6 +47,7 @@ export function lazyDb(open: () => Promise<Db>): Db {
       put: async (w) => (await db()).weeks.put(w),
       get: async (mondayISO) => (await db()).weeks.get(mondayISO),
       recentRecipeIds: async (beforeISO, weeks) => (await db()).weeks.recentRecipeIds(beforeISO, weeks),
+      recentTitles: async (beforeISO, weeks) => (await db()).weeks.recentTitles(beforeISO, weeks),
     },
     settings: {
       get: async () => (await db()).settings.get(),
@@ -60,8 +62,21 @@ export function lazyDb(open: () => Promise<Db>): Db {
   }
 }
 
+/**
+ * Demande au navigateur de ne pas effacer les données de l'application sous pression de stockage (appel sans
+ * attente, jamais bloquant : toute erreur ou absence de l'API est ignorée).
+ */
+export function requestPersistentStorage(storage: StorageManager | undefined = globalThis.navigator?.storage): void {
+  try {
+    void Promise.resolve(storage?.persist?.()).catch(() => undefined)
+  } catch {
+    // API absente ou refusée : sans effet sur le fonctionnement.
+  }
+}
+
 /** Services de production : vraie base IndexedDB, horloge système, vrai client IA, `fetch` du navigateur. */
 export function createDefaultServices(): Services {
+  requestPersistentStorage()
   return {
     db: lazyDb(() => openDb()),
     now: () => new Date(),
@@ -85,32 +100,74 @@ export function useServices(): Services {
 
 // --- État partagé des écrans -------------------------------------------------------------------
 
+/** Ce que la génération en cours est en train de faire (pour l'indicateur de l'écran Semaine). */
+export type GenerationTarget = { kind: 'week' } | { kind: 'meal'; index: number }
+
 export interface AppState {
-  /** Semaine du lundi de planification (null tant qu'aucune n'est composée). */
+  /** Semaine à planifier (celle du prochain lundi), null tant qu'aucune n'est composée. Courses et Batch la lisent. */
+  planningWeek: Week | null
+  /** Alias de `planningWeek` (compatibilité avec les écrans Courses, Batch et Réglages). */
   week: Week | null
+  /** Semaine en cours (lundi au samedi : celle dont on mange les repas), null le dimanche ou si aucune n'est enregistrée. */
+  currentWeek: Week | null
   settings: Settings
   foods: Food[]
   loading: boolean
   /** Message français si la base n'a pas pu être ouverte au démarrage, sinon null. */
   dbError: string | null
+  /** Une génération (semaine ou repas) est en cours : l'état survit au changement d'onglet. */
+  generating: boolean
+  generationTarget: GenerationTarget | null
+  /** Dernière erreur de génération (message français), conservée si l'écran Semaine était démonté. */
+  generationError: string | null
+  /**
+   * Lance `job` seulement si aucune génération n'est en cours (renvoie false sinon). `generating` reste vrai
+   * jusqu'à la fin du travail, même si l'écran qui l'a lancé est démonté entre-temps.
+   */
+  runGeneration(job: () => Promise<void>, target?: GenerationTarget): Promise<boolean>
+  setGenerationError(message: string | null): void
   saveWeek(w: Week): Promise<void>
   updateSettings(patch: Partial<Settings>): Promise<void>
-  /** Relit les réglages et la semaine à planifier dans la base (après un import de sauvegarde, par exemple). */
+  /** Relit les réglages et les semaines (à planifier et en cours) dans la base (après un import de sauvegarde, par exemple). */
   reload(): Promise<void>
 }
 
 const AppStateContext = createContext<AppState | null>(null)
 
+const mondaysAt = (date: Date): { planning: string; eating: string | null } => ({
+  planning: planningMonday(date),
+  eating: eatingMonday(date),
+})
+
 /**
- * Charge les réglages et la semaine à planifier au démarrage, puis les tient à jour : un changement d'onglet
- * (qui démonte l'écran) ne montre jamais une semaine périmée.
+ * Charge les réglages, la semaine à planifier et la semaine en cours au démarrage, puis les tient à jour : un
+ * changement d'onglet (qui démonte l'écran) ne montre jamais une semaine périmée, et quand l'application
+ * redevient visible après un changement de date (minuit passé), les deux lundis sont recalculés.
  */
 export function AppStateProvider({ children }: { children: ReactNode }) {
   const { db, now, foods } = useServices()
-  const [week, setWeek] = useState<Week | null>(null)
+  const [planningWeek, setPlanningWeek] = useState<Week | null>(null)
+  const [currentWeek, setCurrentWeek] = useState<Week | null>(null)
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS)
   const [loading, setLoading] = useState(true)
   const [dbError, setDbError] = useState<string | null>(null)
+  const [generationTarget, setGenerationTarget] = useState<GenerationTarget | null>(null)
+  const [generating, setGenerating] = useState(false)
+  const [generationError, setGenerationError] = useState<string | null>(null)
+  const generatingRef = useRef(false)
+  /** Lundis avec lesquels l'état a été chargé (pour détecter un changement de date). */
+  const mondays = useRef<{ planning: string; eating: string | null } | null>(null)
+
+  const loadAll = useCallback(async () => {
+    const at = mondaysAt(now())
+    const [loadedSettings, loadedPlanning, loadedCurrent] = await Promise.all([
+      db.settings.get(),
+      db.weeks.get(at.planning),
+      at.eating ? db.weeks.get(at.eating) : Promise.resolve(undefined),
+    ])
+    mondays.current = at
+    return { loadedSettings, loadedPlanning, loadedCurrent }
+  }, [db, now])
 
   useEffect(() => {
     let cancelled = false
@@ -118,13 +175,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     setDbError(null)
     ;(async () => {
       try {
-        const [loadedSettings, loadedWeek] = await Promise.all([
-          db.settings.get(),
-          db.weeks.get(planningMonday(now())),
-        ])
+        const { loadedSettings, loadedPlanning, loadedCurrent } = await loadAll()
         if (cancelled) return
         setSettings(loadedSettings)
-        setWeek(loadedWeek ?? null)
+        setPlanningWeek(loadedPlanning ?? null)
+        setCurrentWeek(loadedCurrent ?? null)
       } catch {
         // Base illisible : l'application démarre avec les réglages par défaut et sans semaine, et le dit.
         if (!cancelled) setDbError(DB_UNAVAILABLE_MESSAGE)
@@ -135,12 +190,38 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [db, now])
+  }, [loadAll])
+
+  const reload = useCallback(async () => {
+    const { loadedSettings, loadedPlanning, loadedCurrent } = await loadAll()
+    setSettings(loadedSettings)
+    setPlanningWeek(loadedPlanning ?? null)
+    setCurrentWeek(loadedCurrent ?? null)
+    setDbError(null)
+  }, [loadAll])
+
+  // L'application revient au premier plan : si la date a changé (lundi atteint, dimanche...), on recharge.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || !mondays.current) return
+      let at: { planning: string; eating: string | null }
+      try {
+        at = mondaysAt(now())
+      } catch {
+        return
+      }
+      if (at.planning === mondays.current.planning && at.eating === mondays.current.eating) return
+      void reload().catch(() => undefined)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [now, reload])
 
   const saveWeek = useCallback(
     async (w: Week) => {
       await db.weeks.put(w)
-      setWeek(w)
+      if (mondays.current?.eating === w.mondayISO) setCurrentWeek(w)
+      else setPlanningWeek(w)
     },
     [db],
   )
@@ -153,19 +234,55 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     [db],
   )
 
-  const reload = useCallback(async () => {
-    const [loadedSettings, loadedWeek] = await Promise.all([
-      db.settings.get(),
-      db.weeks.get(planningMonday(now())),
-    ])
-    setSettings(loadedSettings)
-    setWeek(loadedWeek ?? null)
-    setDbError(null)
-  }, [db, now])
+  const runGeneration = useCallback(async (job: () => Promise<void>, target: GenerationTarget = { kind: 'week' }) => {
+    if (generatingRef.current) return false
+    generatingRef.current = true
+    setGenerationError(null)
+    setGenerationTarget(target)
+    setGenerating(true)
+    try {
+      await job()
+    } finally {
+      generatingRef.current = false
+      setGenerating(false)
+      setGenerationTarget(null)
+    }
+    return true
+  }, [])
 
   const value = useMemo<AppState>(
-    () => ({ week, settings, foods, loading, dbError, saveWeek, updateSettings, reload }),
-    [week, settings, foods, loading, dbError, saveWeek, updateSettings, reload],
+    () => ({
+      planningWeek,
+      week: planningWeek,
+      currentWeek,
+      settings,
+      foods,
+      loading,
+      dbError,
+      generating,
+      generationTarget,
+      generationError,
+      runGeneration,
+      setGenerationError,
+      saveWeek,
+      updateSettings,
+      reload,
+    }),
+    [
+      planningWeek,
+      currentWeek,
+      settings,
+      foods,
+      loading,
+      dbError,
+      generating,
+      generationTarget,
+      generationError,
+      runGeneration,
+      saveWeek,
+      updateSettings,
+      reload,
+    ],
   )
   return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>
 }

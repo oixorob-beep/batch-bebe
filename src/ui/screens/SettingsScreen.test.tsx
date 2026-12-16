@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AiError, type AiClient } from '../../ai/client'
+import { ALLERGENS } from '../../data/allergens'
 import { FOODS } from '../../data/foods'
 import { exportData } from '../../db/backup'
 import { openDb, type Settings } from '../../db/db'
@@ -198,6 +199,62 @@ describe('SettingsScreen: tranche d\'âge', () => {
     await user.click(screen.getByRole('combobox', { name: "Tranche d'âge" }))
     const options = await screen.findAllByRole('option')
     expect(options.map((o) => o.textContent)).toEqual(Object.values(AGE_BANDS).map((b) => b.label))
+  })
+})
+
+// --- Allergènes à exclure ----------------------------------------------------------------------
+
+describe('SettingsScreen: allergènes à exclure', () => {
+  const chips = () => within(section('Allergènes à exclure'))
+
+  it('shows one toggle chip per allergen of the vocabulary, none pressed by default, each at least 44 px tall', async () => {
+    await setup()
+    const group = chips().getByRole('group', { name: 'Allergènes à exclure' })
+    const buttons = within(group).getAllByRole('button')
+    expect(buttons.map((b) => b.textContent)).toEqual(ALLERGENS.map((a) => a.label))
+    for (const button of buttons) {
+      expect(button).toHaveAttribute('aria-pressed', 'false')
+      expect(button).toHaveClass('min-h-11')
+    }
+    expect(chips().getByText("S'applique aux prochaines compositions et aux imports.")).toBeInTheDocument()
+  })
+
+  it('toggling a chip saves immediately with « Enregistré », and toggling again removes it', async () => {
+    const { db, user } = await setup()
+    await user.click(chips().getByRole('button', { name: 'Gluten' }))
+    await waitFor(async () => expect((await db.settings.get()).excludedAllergens).toEqual(['gluten']))
+    expect(chips().getByRole('button', { name: 'Gluten' })).toHaveAttribute('aria-pressed', 'true')
+    expect(chips().getByRole('status')).toHaveTextContent('Enregistré')
+
+    await user.click(chips().getByRole('button', { name: 'Poisson' }))
+    await waitFor(async () => expect((await db.settings.get()).excludedAllergens).toEqual(['gluten', 'poisson']))
+
+    await user.click(chips().getByRole('button', { name: 'Gluten' }))
+    await waitFor(async () => expect((await db.settings.get()).excludedAllergens).toEqual(['poisson']))
+    expect(chips().getByRole('button', { name: 'Gluten' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('restores the saved selection on load', async () => {
+    await setup({ settings: { excludedAllergens: ['lait', 'sesame'] } })
+    await waitFor(() => expect(chips().getByRole('button', { name: 'Lait' })).toHaveAttribute('aria-pressed', 'true'))
+    expect(chips().getByRole('button', { name: 'Sésame' })).toHaveAttribute('aria-pressed', 'true')
+    expect(chips().getByRole('button', { name: 'Soja' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('shows an error and keeps the previous selection when saving fails', async () => {
+    const { db, user } = await setup()
+    vi.spyOn(db.settings, 'set').mockRejectedValueOnce(new Error('quota'))
+    await user.click(chips().getByRole('button', { name: 'Œuf' }))
+    expect(await chips().findByRole('alert')).toHaveTextContent("Impossible d'enregistrer ce réglage.")
+    expect(chips().getByRole('button', { name: 'Œuf' })).toHaveAttribute('aria-pressed', 'false')
+    expect((await db.settings.get()).excludedAllergens).toEqual([])
+  })
+
+  it('two quick taps are both kept', async () => {
+    const { db, user } = await setup()
+    await user.click(chips().getByRole('button', { name: 'Lupin' }))
+    await user.click(chips().getByRole('button', { name: 'Soja' }))
+    await waitFor(async () => expect((await db.settings.get()).excludedAllergens).toEqual(['soja', 'lupin']))
   })
 })
 
@@ -575,6 +632,28 @@ describe('SettingsScreen: sauvegarde', () => {
     expect(within(section('Sauvegarde')).getByRole('status')).not.toHaveTextContent('Sauvegarde importée.')
   })
 
+  it('importing a backup with an unsafe relay address shows a French error and keeps data', async () => {
+    const { db, user } = await setup({ seed: seedLibrary })
+    const before = await snapshot(db)
+    const file = JSON.parse(await (await backupFile()).text())
+    file.settings.relayUrl = 'http://relais.exemple.fr'
+    await pickFile(user, new File([JSON.stringify(file)], 'sauvegarde.json', { type: 'application/json' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Remplacer' }))
+    expect(await within(section('Sauvegarde')).findByRole('alert')).toHaveTextContent(/adresse du relais doit commencer par https/)
+    expect(await snapshot(db)).toEqual(before)
+  })
+
+  it('importing a backup applies its excluded allergens to the chips', async () => {
+    const { user } = await setup({ seed: seedLibrary })
+    await pickFile(user, await backupFile({ excludedAllergens: ['arachide'] }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Remplacer' }))
+    await waitFor(() =>
+      expect(within(section('Allergènes à exclure')).getByRole('button', { name: 'Arachide' })).toHaveAttribute('aria-pressed', 'true'),
+    )
+  })
+
   it('asks for confirmation and imports nothing when the dialog is cancelled', async () => {
     const { db, user } = await setup({ seed: seedLibrary })
     const before = await snapshot(db)
@@ -623,6 +702,33 @@ describe('SettingsScreen: importer une recette', () => {
   }
 
   const recipesIn = (db: Services['db']) => db.recipes.all()
+
+  it('refuses a recipe that contains an excluded allergen, naming it, and saves nothing', async () => {
+    const withPasta = draft({
+      sourceIngredients: [
+        { text: '300 g de carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
+        { text: 'pâtes', foodId: 'pates', closestFoodId: null, gramsPerPortion: 40, isSeasoning: false },
+      ],
+    })
+    const { db, user } = await setup({ settings: { ...READY, excludedAllergens: ['gluten'] }, ai: fakeAi(withPasta) })
+    await startImport(user)
+    const alert = await importSection().findByRole('alert')
+    expect(alert).toHaveTextContent('Pâtes contient un allergène exclu : gluten.')
+    expect(importSection().queryByRole('button', { name: 'Enregistrer dans la bibliothèque' })).not.toBeInTheDocument()
+    expect(await recipesIn(db)).toEqual([])
+  })
+
+  it('accepts the same recipe when the allergen is not excluded', async () => {
+    const withPasta = draft({
+      sourceIngredients: [
+        { text: '300 g de carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
+        { text: 'pâtes', foodId: 'pates', closestFoodId: null, gramsPerPortion: 40, isSeasoning: false },
+      ],
+    })
+    const { user } = await setup({ settings: READY, ai: fakeAi(withPasta) })
+    await startImport(user)
+    expect(await importSection().findByRole('button', { name: 'Enregistrer dans la bibliothèque' })).toBeInTheDocument()
+  })
 
   it('importing a recipe by url shows its adaptations and asks for confirmation before saving', async () => {
     const ai = fakeAi(MANIOC_DRAFT)

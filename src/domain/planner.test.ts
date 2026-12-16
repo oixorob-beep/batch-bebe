@@ -690,3 +690,73 @@ describe('fatal generator errors', () => {
     expect(calls).toBeGreaterThan(GENERATION_CONCURRENCY)
   })
 })
+
+describe('ComposeInput.avoidTitles and excludedAllergens', () => {
+  it('merges avoidTitles into every generator request, de-duplicated with the history titles', async () => {
+    const calls: GenerationRequest[] = []
+    const library = richLibrary()
+    const history = [library[0].id]
+    await composeWeek(
+      baseInput({ generator: fakeGenerator({ calls }), history, library: [library[0]], avoidTitles: ['Vieux plat', 'Vieux plat', library[0].title] }),
+    )
+    expect(calls.length).toBeGreaterThan(0)
+    for (const call of calls) {
+      expect(call.avoidTitles).toContain('Vieux plat')
+      expect(call.avoidTitles.filter((t) => t === 'Vieux plat')).toHaveLength(1)
+      expect(call.avoidTitles.filter((t) => t === library[0].title)).toHaveLength(1)
+    }
+  })
+
+  it('treats a generated recipe whose title is in avoidTitles as a failed generation', async () => {
+    const inner = fakeGenerator()
+    let n = 0
+    // the first call reuses a forbidden title; its retry (fresh title) succeeds
+    const generator: RecipeGenerator = async (req) => {
+      const recipe = await inner(req)
+      return ++n === 1 ? { ...recipe, title: 'Titre interdit' } : recipe
+    }
+    const week = await composeWeek(baseInput({ generator, avoidTitles: ['Titre interdit'] }))
+    expect(allRecipes(week).some((r) => r.title === 'Titre interdit')).toBe(false)
+  })
+
+  it('replaceMeal also honours avoidTitles', async () => {
+    const library = [...richLibrary(), ...richLibrary('alt')]
+    const input = baseInput({ library, rng: seeded(7) })
+    const week = await composeWeek(input)
+    const calls: GenerationRequest[] = []
+    const next = await replaceMeal(week, 2, {
+      ...input,
+      library: [],
+      generator: fakeGenerator({ calls, idPrefix: 'rep' }),
+      avoidTitles: ['Titre récent'],
+    })
+    expect(next.meals).toHaveLength(12)
+    expect(calls.length).toBeGreaterThan(0)
+    for (const call of calls) expect(call.avoidTitles).toContain('Titre récent')
+  })
+
+  it('keeps a library recipe containing an excluded allergen out of the week', async () => {
+    const poisson = FOOD_BY_ID.get('cabillaud')!
+    expect(poisson.allergens).toContain('poisson')
+    const library = richLibrary()
+    const withFish = library.filter((r) => r.ingredients.some((i) => i.foodId === 'cabillaud'))
+    expect(withFish.length).toBeGreaterThan(0)
+    const calls: GenerationRequest[] = []
+    const week = await composeWeek(
+      baseInput({ library, excludedAllergens: ['poisson'], generator: fakeGenerator({ calls }) }),
+    )
+    const foodsOf = (r: Recipe) => r.ingredients.map((i) => i.foodId)
+    for (const r of allRecipes(week)) {
+      expect(foodsOf(r), r.title).not.toContain('cabillaud')
+      expect(withFish.map((f) => f.id)).not.toContain(r.id)
+    }
+  })
+
+  it('rejects a generated recipe with an excluded allergen (failed generation), then reports the week incomplete', async () => {
+    const generator: RecipeGenerator = async (req) =>
+      req.slot === 'fruit' ? fruitRecipe(`f${Math.random()}`, 1) : mainRecipe(`m${Math.random()}`, req.slot, 'carotte', 'poisson')
+    const err = await composeWeek(baseInput({ generator, excludedAllergens: ['poisson'] })).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(WeekIncompleteError)
+    expect((err as WeekIncompleteError).reasons.join(' ')).toMatch(/allergène exclu/)
+  })
+})
