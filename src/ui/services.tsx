@@ -12,6 +12,7 @@ import { FOODS } from '../data/foods'
 import { DEFAULT_SETTINGS, openDb, type Db, type Settings } from '../db/db'
 import { planningMonday } from '../domain/season'
 import type { Food, Recipe, Week } from '../domain/types'
+import { DB_UNAVAILABLE_MESSAGE } from './errors'
 
 /** Tout ce que les écrans reçoivent de l'extérieur : les tests y glissent des doublures. */
 export interface Services {
@@ -23,10 +24,17 @@ export interface Services {
   fetchImpl: typeof fetch
 }
 
-/** Base ouverte à la première utilisation : `createDefaultServices` reste synchrone. */
-function lazyDb(open: () => Promise<Db>): Db {
+/**
+ * Base ouverte à la première utilisation : `createDefaultServices` reste synchrone. Une ouverture refusée
+ * n'est pas mise en cache : l'accès suivant retente.
+ */
+export function lazyDb(open: () => Promise<Db>): Db {
   let opened: Promise<Db> | undefined
-  const db = (): Promise<Db> => (opened ??= open())
+  const db = (): Promise<Db> =>
+    (opened ??= open().catch((error: unknown) => {
+      opened = undefined
+      throw error
+    }))
   return {
     recipes: {
       all: async () => (await db()).recipes.all(),
@@ -83,6 +91,8 @@ export interface AppState {
   settings: Settings
   foods: Food[]
   loading: boolean
+  /** Message français si la base n'a pas pu être ouverte au démarrage, sinon null. */
+  dbError: string | null
   saveWeek(w: Week): Promise<void>
   updateSettings(patch: Partial<Settings>): Promise<void>
   /** Relit les réglages et la semaine à planifier dans la base (après un import de sauvegarde, par exemple). */
@@ -100,10 +110,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [week, setWeek] = useState<Week | null>(null)
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS)
   const [loading, setLoading] = useState(true)
+  const [dbError, setDbError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
+    setDbError(null)
     ;(async () => {
       try {
         const [loadedSettings, loadedWeek] = await Promise.all([
@@ -114,7 +126,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         setSettings(loadedSettings)
         setWeek(loadedWeek ?? null)
       } catch {
-        // Base illisible : l'application démarre avec les réglages par défaut et sans semaine.
+        // Base illisible : l'application démarre avec les réglages par défaut et sans semaine, et le dit.
+        if (!cancelled) setDbError(DB_UNAVAILABLE_MESSAGE)
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -147,11 +160,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     ])
     setSettings(loadedSettings)
     setWeek(loadedWeek ?? null)
+    setDbError(null)
   }, [db, now])
 
   const value = useMemo<AppState>(
-    () => ({ week, settings, foods, loading, saveWeek, updateSettings, reload }),
-    [week, settings, foods, loading, saveWeek, updateSettings, reload],
+    () => ({ week, settings, foods, loading, dbError, saveWeek, updateSettings, reload }),
+    [week, settings, foods, loading, dbError, saveWeek, updateSettings, reload],
   )
   return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>
 }

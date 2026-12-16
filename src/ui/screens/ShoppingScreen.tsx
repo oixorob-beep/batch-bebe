@@ -15,6 +15,9 @@ const AISLE_LOOK: Record<Aisle, { icon: LucideIcon; tint: string }> = {
   surgeles: { icon: Snowflake, tint: 'bg-bordure text-texte-secondaire' },
 }
 
+/** Durée d'affichage de « Liste copiée ». */
+const COPIED_MS = 4000
+
 const quantityOf = (item: ShoppingItem): string =>
   item.pieces !== undefined ? `${item.pieces} (≈ ${item.grams} g)` : `${item.grams} g`
 
@@ -31,6 +34,7 @@ function ItemRow({
 }) {
   const nameId = `${idBase}-name`
   const qtyId = `${idBase}-qty`
+  const frozenId = `${idBase}-frozen`
   return (
     <li className="border-t border-bordure first:border-t-0">
       {/* Toute la ligne est une seule cible (label) d'au moins 44 px : la case n'a pas de zone élargie à elle. */}
@@ -39,7 +43,8 @@ function ItemRow({
           checked={checked}
           onCheckedChange={() => onToggle(item.foodId)}
           aria-labelledby={nameId}
-          aria-describedby={qtyId}
+          // Quantité puis « surgelé » : lue par les lecteurs d'écran avec le nom de l'article.
+          aria-describedby={item.frozen ? `${qtyId} ${frozenId}` : qtyId}
           className="size-6 rounded-full border-2 border-sauge"
         />
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
@@ -53,12 +58,18 @@ function ItemRow({
             {item.name}
           </span>
           {item.frozen && (
-            <span className="rounded-full bg-lisse-fond px-2 py-0.5 text-xs font-bold text-lisse-texte">surgelé</span>
+            <span id={frozenId} className="rounded-full bg-lisse-fond px-2 py-0.5 text-xs font-bold text-lisse-texte">
+              surgelé
+            </span>
           )}
         </span>
         <span
           id={qtyId}
-          className={cn('shrink-0 text-sm font-semibold text-texte-secondaire tabular-nums', checked && 'opacity-70')}
+          className={cn(
+            'shrink-0 text-sm font-semibold tabular-nums',
+            // Coché : plus discret que la quantité à acheter, sans passer sous 4,5:1 (pas d'opacité).
+            checked ? 'text-texte-secondaire' : 'text-encre',
+          )}
         >
           {quantityOf(item)}
         </span>
@@ -87,6 +98,13 @@ export function ShoppingScreen({ onGoToWeek }: { onGoToWeek?: () => void }) {
   const checkedIds = new Set((week?.checked ?? []).filter((id) => currentIds.has(id)))
   const done = checkedIds.size
 
+  // « Liste copiée » ne reste pas affiché indéfiniment.
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), COPIED_MS)
+    return () => clearTimeout(timer)
+  }, [copied])
+
   useEffect(() => {
     if (fallbackText !== null) {
       fallbackRef.current?.focus()
@@ -100,6 +118,7 @@ export function ShoppingScreen({ onGoToWeek }: { onGoToWeek?: () => void }) {
     const next = base.includes(foodId) ? base.filter((id) => id !== foodId) : [...base, foodId]
     pending.current = next
     setError(null)
+    setCopied(false)
     try {
       await saveWeek({ ...week, checked: next })
     } catch {
@@ -224,7 +243,8 @@ export function ShoppingScreen({ onGoToWeek }: { onGoToWeek?: () => void }) {
               <Copy aria-hidden="true" />
               Copier la liste
             </Button>
-            <div role="status" className="text-center text-sm font-semibold text-lisse-texte empty:hidden">
+            {/* Toujours présente (masquée à l'écran quand elle est vide, jamais en display:none) pour que « Liste copiée » soit annoncé. */}
+            <div role="status" className={cn('text-center text-sm font-semibold text-lisse-texte', !copied && 'sr-only')}>
               {copied ? 'Liste copiée' : null}
             </div>
             {fallbackText !== null && (

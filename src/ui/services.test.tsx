@@ -3,10 +3,11 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiClient } from '../ai/client'
 import { FOODS } from '../data/foods'
-import { openDb } from '../db/db'
+import { openDb, type Db } from '../db/db'
 import { makeRecipe, makeWeek, uniqueDbName } from '../db/fixtures'
 import {
   AppStateProvider,
+  lazyDb,
   ServicesProvider,
   useAppState,
   usePhotoUrl,
@@ -164,5 +165,62 @@ describe('AppStateProvider', () => {
     await act(async () => screen.getByText('reload').click())
     await waitFor(() => expect(screen.getByTestId('band')).toHaveTextContent('24-36'))
     expect(screen.getByTestId('monday')).toHaveTextContent('2026-12-14')
+  })
+})
+
+describe('lazyDb', () => {
+  it('does not cache a rejected open: the next access retries', async () => {
+    const real = await openDb(uniqueDbName())
+    const open = vi.fn<() => Promise<Db>>().mockRejectedValueOnce(new Error('blocked')).mockResolvedValue(real)
+    const db = lazyDb(open)
+
+    await expect(db.settings.get()).rejects.toThrow('blocked')
+    await expect(db.settings.get()).resolves.toEqual(await real.settings.get())
+    await db.weeks.all()
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens once and shares the same promise between concurrent accesses', async () => {
+    const real = await openDb(uniqueDbName())
+    const open = vi.fn(async () => real)
+    const db = lazyDb(open)
+    await Promise.all([db.settings.get(), db.weeks.all(), db.recipes.all()])
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('AppStateProvider dbError', () => {
+  function ErrorProbe() {
+    const { dbError, loading, reload } = useAppState()
+    return (
+      <div>
+        <p data-testid="loading">{String(loading)}</p>
+        <p data-testid="error">{dbError ?? 'none'}</p>
+        <button onClick={() => void reload()}>reload</button>
+      </div>
+    )
+  }
+
+  it('exposes a French message when the database cannot be read at startup, and clears it after a successful reload', async () => {
+    const services = await makeServices()
+    const get = vi
+      .fn<Db['settings']['get']>()
+      .mockRejectedValueOnce(new Error('blocked'))
+      .mockImplementation(() => services.db.settings.get())
+    const broken: Services = { ...services, db: { ...services.db, settings: { ...services.db.settings, get } } }
+    render(<ErrorProbe />, { wrapper: wrapperFor(broken) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    expect(screen.getByTestId('error')).toHaveTextContent(
+      "Impossible d'ouvrir les données de l'application (navigation privée ?).",
+    )
+
+    await act(async () => screen.getByText('reload').click())
+    await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('none'))
+  })
+
+  it('has no error when the database opens', async () => {
+    render(<ErrorProbe />, { wrapper: wrapperFor(await makeServices()) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    expect(screen.getByTestId('error')).toHaveTextContent('none')
   })
 })

@@ -13,10 +13,10 @@ import {
 } from '../../components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select'
 import { AGE_BANDS } from '../../domain/ages'
-import { composeWeek, replaceMeal } from '../../domain/planner'
+import { composeWeek, replaceMeal, WeekIncompleteError } from '../../domain/planner'
 import { planningMonday, seasonalHighlights, seasonMonthOf } from '../../domain/season'
 import type { AgeBandId, Meal, Recipe, Week } from '../../domain/types'
-import { describeGenerationError, NO_KEY_MESSAGE } from '../errors'
+import { describeGenerationError, NO_KEY_MESSAGE, SAVE_WEEK_MESSAGE } from '../errors'
 import { useAppState, usePhotoUrl, useServices } from '../services'
 import { RecipeThumb, TextureChip } from '../visuals'
 
@@ -33,6 +33,8 @@ function shortDate(mondayISO: string): string {
   const [y, m, d] = mondayISO.split('-').map(Number)
   return SHORT_DATE.format(new Date(y, m - 1, d))
 }
+
+const DB_ERROR_ID = 'week-db-error'
 
 type Busy = { kind: 'week' } | { kind: 'meal'; index: number }
 
@@ -52,6 +54,7 @@ function MealRow({
   band,
   savedIds,
   busy,
+  locked,
   onReplace,
   onKeep,
 }: {
@@ -60,6 +63,8 @@ function MealRow({
   band: AgeBandId
   savedIds: ReadonlySet<string>
   busy: Busy | null
+  /** Base indisponible : remplacer et garder restent visibles mais inactifs. */
+  locked: boolean
   onReplace: (index: number) => void
   onKeep: (recipes: Recipe[]) => void
 }) {
@@ -83,8 +88,10 @@ function MealRow({
           <button
             type="button"
             onClick={() => onKeep(unsaved)}
+            disabled={locked}
+            aria-describedby={locked ? DB_ERROR_ID : undefined}
             aria-label={`Garder la recette du ${meal.day} ${meal.slot} : ${meal.main.title}`}
-            className="mt-1 -ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-sauge hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge"
+            className="mt-1 -ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-sauge hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge disabled:opacity-50"
           >
             <Bookmark width={18} height={18} aria-hidden="true" />
             Garder
@@ -101,7 +108,8 @@ function MealRow({
       <button
         type="button"
         onClick={() => onReplace(index)}
-        disabled={busy !== null}
+        disabled={busy !== null || locked}
+        aria-describedby={locked ? DB_ERROR_ID : undefined}
         aria-label={`Remplacer le repas du ${meal.day} ${meal.slot}`}
         className="flex size-11 shrink-0 items-center justify-center rounded-full border border-bordure bg-fond text-sauge transition-colors hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge disabled:opacity-50"
       >
@@ -113,13 +121,16 @@ function MealRow({
 
 export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
   const { db, now, aiFactory } = useServices()
-  const { week, settings, foods, loading, saveWeek, updateSettings } = useAppState()
+  const { week, settings, foods, loading, dbError, saveWeek, updateSettings } = useAppState()
 
   const [busy, setBusy] = useState<Busy | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pendingBand, setPendingBand] = useState<AgeBandId | null>(null)
   const [savedIds, setSavedIds] = useState<ReadonlySet<string>>(new Set())
   const running = useRef(false)
+  // Sans base de données, rien ne peut être composé ni gardé : les actions restent visibles mais inactives.
+  const locked = busy !== null || dbError !== null
+  const lockedHint = dbError ? DB_ERROR_ID : undefined
 
   // Recettes déjà gardées dans la bibliothèque (l'écran peut être remonté après un changement d'onglet).
   useEffect(() => {
@@ -144,7 +155,7 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
    * enregistré et la semaine affichée reste celle d'avant.
    */
   async function generate(state: Busy, job: () => Promise<Week>) {
-    if (running.current) return
+    if (running.current || dbError) return
     setError(null)
     if (!settings.apiKey) {
       setError(NO_KEY_MESSAGE)
@@ -153,9 +164,18 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
     running.current = true
     setBusy(state)
     try {
-      await saveWeek(await job())
-    } catch (e) {
-      setError(describeGenerationError(e))
+      let next: Week
+      try {
+        next = await job()
+      } catch (e) {
+        setError(describeGenerationError(e))
+        return
+      }
+      try {
+        await saveWeek(next)
+      } catch {
+        setError(SAVE_WEEK_MESSAGE)
+      }
     } finally {
       running.current = false
       setBusy(null)
@@ -172,8 +192,23 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
     return { mondayISO: forMonday, band, library, history, foods, generator }
   }
 
-  const composeFor = (band: AgeBandId) =>
-    generate({ kind: 'week' }, async () => composeWeek(await context(planningMonday(now()), band)))
+  /**
+   * `differentFrom` : « Autre proposition » ne doit pas redonner la même semaine, donc les recettes de la
+   * semaine affichée rejoignent l'historique. Si la bibliothèque est trop petite pour cela, on retente une
+   * seule fois sans cette exclusion avant de signaler l'erreur.
+   */
+  const composeFor = (band: AgeBandId, differentFrom?: Week | null) =>
+    generate({ kind: 'week' }, async () => {
+      const input = await context(planningMonday(now()), band)
+      const current = differentFrom ? differentFrom.meals.flatMap((m) => [m.main.id, m.fruit.id]) : []
+      if (current.length === 0) return composeWeek(input)
+      try {
+        return await composeWeek({ ...input, history: [...input.history, ...current] })
+      } catch (e) {
+        if (e instanceof WeekIncompleteError) return composeWeek(input)
+        throw e
+      }
+    })
 
   const replaceAt = (index: number) =>
     week &&
@@ -183,6 +218,7 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
 
   async function changeBand(value: string) {
     if (!isBandId(value) || value === settings.band) return
+    setError(null)
     try {
       await updateSettings({ band: value })
     } catch {
@@ -193,9 +229,11 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
   }
 
   async function keep(recipes: Recipe[]) {
+    if (dbError) return
     try {
       for (const recipe of recipes) await db.recipes.put(recipe)
       setSavedIds((current) => new Set([...current, ...recipes.map((r) => r.id)]))
+      setError(null)
     } catch {
       setError("Impossible d'enregistrer la recette.")
     }
@@ -216,9 +254,9 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
           <p className="text-sm font-semibold text-texte-secondaire">{`Semaine du ${shortDate(mondayISO)}`}</p>
           <h1 className="text-2xl font-extrabold text-encre">Vos 12 repas</h1>
         </div>
-        <Select value={settings.band} onValueChange={(v) => void changeBand(v)}>
+        <Select value={settings.band} onValueChange={(v) => void changeBand(v)} disabled={locked || loading}>
           <SelectTrigger
-            aria-label="Tranche d'âge"
+            aria-label={`Tranche d'âge : ${AGE_BANDS[settings.band].label}`}
             className="h-11 shrink-0 rounded-full border-sauge bg-sauge px-4 font-bold text-white shadow-none [&_svg:not([class*='text-'])]:text-white [&_svg]:opacity-100"
           >
             <SelectValue />
@@ -262,6 +300,20 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
         </div>
       )}
 
+      {dbError && (
+        <div
+          id={DB_ERROR_ID}
+          role="alert"
+          className="rounded-[16px] border border-morceaux-texte/30 bg-morceaux-fond px-4 py-3 text-sm font-semibold text-morceaux-texte"
+        >
+          {dbError}
+          <span className="block font-normal">
+            Rien ne peut être composé ni gardé tant que les données sont inaccessibles : rouvrez l&apos;application
+            hors navigation privée.
+          </span>
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
@@ -287,7 +339,8 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
           <Button
             size="lg"
             onClick={() => void composeFor(settings.band)}
-            disabled={busy !== null}
+            disabled={locked}
+            aria-describedby={lockedHint}
             className="rounded-full px-6 font-bold"
           >
             Composer la semaine
@@ -309,6 +362,7 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
                     band={week.band}
                     savedIds={savedIds}
                     busy={busy}
+                    locked={dbError !== null}
                     onReplace={(i) => void replaceAt(i)}
                     onKeep={(recipes) => void keep(recipes)}
                   />
@@ -324,8 +378,9 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
             <Button
               size="lg"
               variant="outline"
-              onClick={() => void composeFor(settings.band)}
-              disabled={busy !== null}
+              onClick={() => void composeFor(settings.band, week)}
+              disabled={locked}
+              aria-describedby={lockedHint}
               className="rounded-full border-sauge font-bold text-sauge"
             >
               Autre proposition

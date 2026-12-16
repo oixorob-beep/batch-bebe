@@ -2,6 +2,10 @@ import { AiError } from '../ai/client'
 import { WeekIncompleteError } from '../domain/planner'
 
 export const NO_KEY_MESSAGE = "Ajoutez votre clé d'accès à l'IA dans Réglages."
+/** La base IndexedDB n'a pas pu être ouverte au démarrage (navigation privée, stockage bloqué...). */
+export const DB_UNAVAILABLE_MESSAGE = "Impossible d'ouvrir les données de l'application (navigation privée ?)."
+/** La semaine composée n'a pas pu être écrite dans la base : elle n'est pas affichée. */
+export const SAVE_WEEK_MESSAGE = "Impossible d'enregistrer la semaine sur cet appareil."
 const INVALID_KEY_MESSAGE = "La clé d'accès à l'IA semble invalide. Vérifiez-la dans Réglages."
 const RATE_LIMIT_MESSAGE = "L'IA reçoit trop de requêtes. Réessayez dans quelques minutes."
 const OFFLINE_MESSAGE = 'Pas de connexion Internet : la génération a besoin du réseau.'

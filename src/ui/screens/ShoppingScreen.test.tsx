@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AiClient } from '../../ai/client'
-import { openDb } from '../../db/db'
+import { openDb, type Db } from '../../db/db'
 import { makeRecipe, uniqueDbName } from '../../db/fixtures'
 import { buildShoppingList, shoppingToText } from '../../domain/shopping'
 import type { Aisle, Day, Food, Slot, Week } from '../../domain/types'
@@ -61,12 +61,12 @@ function shoppingWeek(checked: string[] = []): Week {
 
 const noAi: AiClient = { callTool: vi.fn() as unknown as AiClient['callTool'] }
 
-async function setup(opts: { week?: Week | null; onGoToWeek?: () => void } = {}) {
+async function setup(opts: { week?: Week | null; onGoToWeek?: () => void; wrapDb?: (db: Db) => Db } = {}) {
   const db = await openDb(uniqueDbName())
   const week = opts.week === undefined ? shoppingWeek() : opts.week
   if (week) await db.weeks.put(week)
   const services: Services = {
-    db,
+    db: opts.wrapDb ? opts.wrapDb(db) : db,
     now: () => new Date(2026, 11, 13, 10),
     foods: FOODS,
     aiFactory: () => noAi,
@@ -93,6 +93,7 @@ function mockClipboard(value: unknown) {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -131,6 +132,20 @@ describe('ShoppingScreen', () => {
     expect(within(frozen).getByText('600 g')).toBeInTheDocument()
     const fresh = screen.getByRole('checkbox', { name: 'Poulet' }).closest('label')!
     expect(within(fresh).queryByText('surgelé')).not.toBeInTheDocument()
+  })
+
+  it('describes a frozen item with its quantity and « surgelé », and a fresh one with its quantity only', async () => {
+    await setup()
+    expect(screen.getByRole('checkbox', { name: 'Haricot vert' })).toHaveAccessibleDescription('600 g surgelé')
+    expect(screen.getByRole('checkbox', { name: 'Poulet' })).toHaveAccessibleDescription('360 g')
+  })
+
+  it('keeps a checked quantity readable (no opacity) but quieter than an unchecked one', async () => {
+    await setup({ week: shoppingWeek(['poulet']) })
+    const qty = (name: string) => within(screen.getByRole('checkbox', { name }).closest('label')!).getByText(/ g$/)
+    expect(qty('Poulet').className).not.toMatch(/opacity/)
+    expect(qty('Poulet').className).toMatch(/text-texte-secondaire/)
+    expect(qty('Riz').className).toMatch(/text-encre/)
   })
 
   it('progress shows N sur M', async () => {
@@ -184,6 +199,50 @@ describe('ShoppingScreen', () => {
     const { db, user } = await setup({ week: shoppingWeek(['poulet', 'ancien-id']) })
     await user.click(screen.getByText('Riz'))
     await waitFor(async () => expect(await savedChecked(db)).toEqual(['poulet', 'riz']))
+  })
+
+  it('keeps both taps when the first save is still pending (two quick taps on different items)', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { db, user } = await setup({
+      wrapDb: (real) => ({
+        ...real,
+        weeks: {
+          ...real.weeks,
+          // The write is issued at once (so writes stay in order); only its completion is slow.
+          put: async (w) => {
+            await real.weeks.put(w)
+            await gate
+          },
+        },
+      }),
+    })
+
+    await user.click(screen.getByText('Poulet'))
+    await user.click(screen.getByText('Riz'))
+    // Nothing is shown before the first save resolves, yet the second tap started from the first one.
+    expect(await savedChecked(db)).toEqual(['poulet', 'riz'])
+    release()
+
+    await waitFor(() => expect(screen.getByText('2 sur 6')).toBeInTheDocument())
+    expect(screen.getByRole('checkbox', { name: 'Poulet' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Riz' })).toBeChecked()
+    expect(await savedChecked(db)).toEqual(['poulet', 'riz'])
+  })
+
+  it('shows an alert and leaves the display unchanged when the save is rejected', async () => {
+    const { db, user } = await setup({
+      wrapDb: (real) => ({ ...real, weeks: { ...real.weeks, put: () => Promise.reject(new Error('quota')) } }),
+    })
+
+    await user.click(screen.getByText('Poulet'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Impossible d'enregistrer cette case.")
+    expect(screen.getByRole('checkbox', { name: 'Poulet' })).not.toBeChecked()
+    expect(screen.getByText('0 sur 6')).toBeInTheDocument()
+    expect(await savedChecked(db)).toEqual([])
   })
 
   it('toggles a row with the keyboard (Tab then Space)', async () => {
@@ -246,6 +305,88 @@ describe('ShoppingScreen', () => {
 
     expect(await screen.findByRole('textbox')).toHaveValue(shoppingToText(expectedGroups()))
     expect(screen.queryByText('Liste copiée')).not.toBeInTheDocument()
+  })
+
+  describe('copy confirmation', () => {
+    // userEvent and Testing Library wait on setTimeout: with fake timers, drive the page with fireEvent.
+    async function copyWithFakeTimers() {
+      await setup()
+      mockClipboard({ writeText: vi.fn().mockResolvedValue(undefined) })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      fireEvent.click(screen.getByRole('button', { name: 'Copier la liste' }))
+      await act(async () => {})
+    }
+
+    it('keeps the status region rendered but visually hidden while nothing was copied', async () => {
+      await setup()
+      const region = screen.getByRole('status')
+      expect(region).toBeEmptyDOMElement()
+      expect(region.className).toMatch(/\bsr-only\b/)
+      expect(region.className).not.toMatch(/hidden/)
+    })
+
+    it('announces « Liste copiée » in the same region, shown on screen', async () => {
+      const { user } = await setup()
+      const region = screen.getByRole('status')
+      mockClipboard({ writeText: vi.fn().mockResolvedValue(undefined) })
+      await user.click(screen.getByRole('button', { name: 'Copier la liste' }))
+      expect(await screen.findByText('Liste copiée')).toBe(region)
+      expect(region.className).not.toMatch(/sr-only/)
+    })
+
+    it('clears after 4 seconds', async () => {
+      await copyWithFakeTimers()
+      expect(screen.getByRole('status')).toHaveTextContent('Liste copiée')
+      act(() => {
+        vi.advanceTimersByTime(3999)
+      })
+      expect(screen.getByRole('status')).toHaveTextContent('Liste copiée')
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    })
+
+    it('clears on the next toggle', async () => {
+      await copyWithFakeTimers()
+      expect(screen.getByRole('status')).toHaveTextContent('Liste copiée')
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Poulet' }))
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    })
+
+    it('cleans its timer up on unmount', async () => {
+      await copyWithFakeTimers()
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+      cleanup()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  it('says there is nothing to buy when the week has no ingredient', async () => {
+    const week = shoppingWeek()
+    week.meals = week.meals.map((m) => ({
+      ...m,
+      main: { ...m.main, ingredients: [] },
+      fruit: { ...m.fruit, ingredients: [] },
+    }))
+    await setup({ week })
+    expect(screen.getByText('Aucun ingrédient à acheter cette semaine.')).toBeInTheDocument()
+    expect(screen.getByText('12 repas, 0 ingrédient')).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copier la liste' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('uses the singular for a single ingredient', async () => {
+    const week = shoppingWeek()
+    week.meals = week.meals.map((m) => ({
+      ...m,
+      main: { ...m.main, ingredients: [{ foodId: 'riz', gramsPerPortion: 20 }] },
+      fruit: { ...m.fruit, ingredients: [] },
+    }))
+    await setup({ week })
+    expect(screen.getByText('12 repas, 1 ingrédient')).toBeInTheDocument()
+    expect(screen.queryByText('12 repas, 1 ingrédients')).not.toBeInTheDocument()
   })
 
   it('shows an empty state inviting to generate a week when none exists', async () => {

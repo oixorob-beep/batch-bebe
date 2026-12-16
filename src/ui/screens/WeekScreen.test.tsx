@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { AiError, type AiClient } from '../../ai/client'
 import { FOODS } from '../../data/foods'
-import { openDb, type Settings } from '../../db/db'
+import { openDb, type Db, type Settings } from '../../db/db'
 import { makeWeek, uniqueDbName } from '../../db/fixtures'
 import { composeWeek } from '../../domain/planner'
 import { seasonalHighlights } from '../../domain/season'
@@ -113,6 +113,8 @@ interface Options {
   weeks?: Week[]
   now?: Date
   ai?: AiClient
+  /** Wraps the seeded db with failing methods (the seed itself is written first, through the real db). */
+  wrapDb?: (db: Db) => Db
 }
 
 async function setup(opts: Options = {}) {
@@ -123,7 +125,13 @@ async function setup(opts: Options = {}) {
   const ai = opts.ai ?? neverCalled()
   const aiFactory = vi.fn(() => ai)
   const now = opts.now ?? new Date(2026, 11, 13, 10)
-  const services: Services = { db, now: () => now, foods: FOODS, aiFactory, fetchImpl: vi.fn() as unknown as typeof fetch }
+  const services: Services = {
+    db: opts.wrapDb ? opts.wrapDb(db) : db,
+    now: () => now,
+    foods: FOODS,
+    aiFactory,
+    fetchImpl: vi.fn() as unknown as typeof fetch,
+  }
   const onStartSession = vi.fn()
   const user = userEvent.setup()
   render(
@@ -208,7 +216,7 @@ describe('WeekScreen', () => {
     const { db, user } = await setup({ library, weeks: [week] })
     await screen.findByText(week.meals[0].main.title)
 
-    await user.click(screen.getByRole('combobox', { name: "Tranche d'âge" }))
+    await user.click(screen.getByRole('combobox', { name: /^Tranche d'âge/ }))
     await user.click(await screen.findByRole('option', { name: '24 à 36 mois' }))
 
     const dialog = await screen.findByRole('dialog')
@@ -223,7 +231,7 @@ describe('WeekScreen', () => {
     await screen.findByText(week.meals[0].main.title)
     expect(screen.queryByText(/Cette semaine a été composée pour/)).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('combobox', { name: "Tranche d'âge" }))
+    await user.click(screen.getByRole('combobox', { name: /^Tranche d'âge/ }))
     await user.click(await screen.findByRole('option', { name: '24 à 36 mois' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: 'Garder la semaine actuelle' }))
@@ -243,7 +251,7 @@ describe('WeekScreen', () => {
     const { db, user } = await setup({ library, weeks: [week], ai })
     await screen.findByText(week.meals[0].main.title)
 
-    await user.click(screen.getByRole('combobox', { name: "Tranche d'âge" }))
+    await user.click(screen.getByRole('combobox', { name: /^Tranche d'âge/ }))
     await user.click(await screen.findByRole('option', { name: '24 à 36 mois' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: 'Régénérer' }))
@@ -252,6 +260,22 @@ describe('WeekScreen', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Pas de connexion Internet')
     expect(ai.callTool).toHaveBeenCalled()
     expect(await savedWeek(db)).toEqual(week)
+  })
+
+  it('saves the week for the new age band when the dialog is confirmed and the library can serve it', async () => {
+    const library = richLibrary('lib').map((r) => ({ ...r, textures: { ...r.textures, '24-36': 'morceaux' as const } }))
+    const week = await composeFrom(library)
+    const { db, user } = await setup({ library, weeks: [week] })
+    await screen.findByText(week.meals[0].main.title)
+
+    await user.click(screen.getByRole('combobox', { name: /^Tranche d'âge/ }))
+    await user.click(await screen.findByRole('option', { name: '24 à 36 mois' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Régénérer' }))
+
+    await waitFor(async () => expect((await savedWeek(db))?.band).toBe('24-36'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect((await db.settings.get()).band).toBe('24-36')
   })
 
   it('Autre proposition regenerates and saves the week', async () => {
@@ -366,6 +390,153 @@ describe('WeekScreen', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
+
+  it("names the age pill with its visible text: « Tranche d'âge : <label> »", async () => {
+    await setup({ settings: { band: '9-12' }, weeks: [makeWeek(MONDAY, 'w')] })
+    const pill = screen.getByRole('combobox', { name: "Tranche d'âge : 9 à 12 mois" })
+    expect(pill).toHaveTextContent('9 à 12 mois')
+  })
+
+  it('disables the age select while a generation runs', async () => {
+    const week = makeWeek(MONDAY, 'prev')
+    let rejectGate!: (e: Error) => void
+    const gate = new Promise<never>((_, reject) => {
+      rejectGate = reject
+    })
+    const ai: AiClient = { callTool: vi.fn(() => gate) as unknown as AiClient['callTool'] }
+    const { user } = await setup({ settings: { band: '9-12' }, weeks: [week], ai })
+    await screen.findByText('Recette prev-main-lundi-midi')
+    expect(screen.getByRole('combobox', { name: /^Tranche d'âge/ })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+    await screen.findByRole('status')
+    expect(screen.getByRole('combobox', { name: /^Tranche d'âge/ })).toBeDisabled()
+
+    rejectGate(new AiError('offline', 'hors ligne'))
+    await screen.findByRole('alert')
+    expect(screen.getByRole('combobox', { name: /^Tranche d'âge/ })).toBeEnabled()
+  })
+
+  describe('database unavailable at startup', () => {
+    const broken = (db: Db): Db => ({
+      ...db,
+      settings: { ...db.settings, get: () => Promise.reject(new Error('blocked')) },
+    })
+
+    it('shows an alert, keeps the actions visible but disabled, and explains why', async () => {
+      const { aiFactory } = await setup({ wrapDb: broken, library: richLibrary('lib') })
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent("Impossible d'ouvrir les données de l'application (navigation privée ?).")
+      const compose = screen.getByRole('button', { name: 'Composer la semaine' })
+      expect(compose).toBeDisabled()
+      expect(compose).toHaveAccessibleDescription(/Impossible d'ouvrir les données/)
+      expect(screen.getByRole('combobox', { name: /^Tranche d'âge/ })).toBeDisabled()
+      expect(aiFactory).not.toHaveBeenCalled()
+    })
+
+    it('does not show the banner when the database opens', async () => {
+      await setup()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows a dedicated message when the composed week cannot be saved, and keeps the previous display', async () => {
+    const library = richLibrary('lib')
+    const { user } = await setup({
+      library,
+      wrapDb: (db) => ({ ...db, weeks: { ...db.weeks, put: () => Promise.reject(new Error('quota')) } }),
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Impossible d'enregistrer la semaine sur cet appareil.")
+    expect(screen.queryByText('Une erreur est survenue pendant la génération.')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Composez votre première semaine' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Composer la semaine' })).toBeEnabled()
+  })
+
+  it('does not start a second generation on a double click', async () => {
+    let rejectGate!: (e: Error) => void
+    const gate = new Promise<never>((_, reject) => {
+      rejectGate = reject
+    })
+    const ai: AiClient = { callTool: vi.fn(() => gate) as unknown as AiClient['callTool'] }
+    const { user, aiFactory } = await setup({ ai })
+
+    await user.dblClick(screen.getByRole('button', { name: 'Composer la semaine' }))
+    await screen.findByRole('status')
+    expect(aiFactory).toHaveBeenCalledTimes(1)
+
+    rejectGate(new AiError('offline', 'hors ligne'))
+    await screen.findByRole('alert')
+    expect(aiFactory).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the missing count and the (at most three) reasons of a WeekIncompleteError', async () => {
+    const { user } = await setup({ ai: failing(new AiError('api', 'panne', { status: 500 })) })
+    await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+    const alert = await screen.findByRole('alert')
+    const lines = alert.textContent!.split('\n')
+    expect(lines[0]).toBe('Impossible de compléter la semaine : 12 repas manquants.')
+    expect(lines.length).toBeGreaterThan(1)
+    expect(lines.length).toBeLessThanOrEqual(4)
+    for (const line of lines.slice(1)) expect(line).toMatch(/^• .*génération impossible/)
+  })
+
+  it('clears an earlier "Garder" error once a later action succeeds', async () => {
+    const week = makeWeek(MONDAY, 'g')
+    let calls = 0
+    const { user } = await setup({
+      settings: { band: '9-12' },
+      weeks: [week],
+      wrapDb: (db) => ({
+        ...db,
+        recipes: {
+          ...db.recipes,
+          put: (r) => (++calls === 1 ? Promise.reject(new Error('quota')) : db.recipes.put(r)),
+        },
+      }),
+    })
+    await screen.findByText('Recette g-main-lundi-midi')
+
+    await user.click(screen.getAllByRole('button', { name: /^Garder/ })[0])
+    expect(await screen.findByRole('alert')).toHaveTextContent("Impossible d'enregistrer la recette.")
+
+    await user.click(screen.getAllByRole('button', { name: /^Garder/ })[0])
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(await screen.findByText('Gardée')).toBeInTheDocument()
+  })
+
+  it('Autre proposition does not give the same week back when the library allows another one', async () => {
+    const lib = richLibrary('lib')
+    const week = await composeFrom(lib)
+    const { db, user } = await setup({ library: [...lib, ...richLibrary('alt')], weeks: [week] })
+    await screen.findByText(week.meals[0].main.title)
+    const before = new Set(week.meals.flatMap((m) => [m.main.id, m.fruit.id]))
+
+    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+
+    await waitFor(async () => expect(await savedWeek(db)).not.toEqual(week))
+    const saved = (await savedWeek(db))!
+    expect(saved.meals.flatMap((m) => [m.main.id, m.fruit.id]).filter((id) => before.has(id))).toEqual([])
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('Autre proposition still succeeds when the library is too small to avoid the current week', async () => {
+    const lib = richLibrary('lib')
+    const week = await composeFrom(lib)
+    const { db, user } = await setup({ library: lib, weeks: [week] })
+    await screen.findByText(week.meals[0].main.title)
+
+    await user.click(screen.getByRole('button', { name: 'Autre proposition' }))
+
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    const saved = (await savedWeek(db))!
+    expect(saved.meals).toHaveLength(12)
+    expect(saved.mondayISO).toBe(MONDAY)
+  })
+
   it('Lancer la session du dimanche calls onStartSession', async () => {
     const { user, onStartSession } = await setup({ settings: { band: '9-12' }, weeks: [makeWeek(MONDAY, 'w')] })
     await user.click(await screen.findByRole('button', { name: 'Lancer la session du dimanche' }))
@@ -418,7 +589,7 @@ describe('WeekScreen', () => {
       ...screen.getAllByRole('button', { name: /^Garder/ }),
       screen.getByRole('button', { name: 'Lancer la session du dimanche' }),
       screen.getByRole('button', { name: 'Autre proposition' }),
-      screen.getByRole('combobox', { name: "Tranche d'âge" }),
+      screen.getByRole('combobox', { name: /^Tranche d'âge/ }),
     ]
     for (const b of buttons) expect(b.className).toMatch(big)
   })
