@@ -1,0 +1,129 @@
+# Liste de contrôle manuelle (QA)
+
+À dérouler sur un vrai téléphone, avec une vraie clé d'accès à l'IA. Les tests automatiques utilisent des simulations : rien ici n'a encore été vérifié avec l'API Claude réelle, le relais déployé ni un téléphone. Notez les écarts au fil de l'eau (case cochée = résultat attendu obtenu).
+
+Résultat attendu = ce que vous devez voir. Si ce n'est pas le cas, notez ce que vous voyez à la place.
+
+## 1. Hébergement de l'application
+
+**Statut : non réalisé.** L'adresse définitive n'est pas encore choisie. L'application est un site statique : il suffit de mettre en ligne le contenu du dossier `dist/` en **HTTPS** (obligatoire pour l'installation et le fonctionnement hors connexion). Deux options, à titre indicatif ; l'interface de ces services évolue, suivez leur documentation pour le détail.
+
+Dans les deux cas, commencez par construire le site :
+
+```bash
+npm install
+npm run build
+npm run check:build
+```
+
+**Option A : Cloudflare Pages** (même compte que le relais)
+1. Connectez-vous au tableau de bord Cloudflare et créez un projet Pages.
+2. Choisissez l'envoi direct de fichiers (« Direct Upload ») et déposez le dossier `dist/` ; ou reliez un dépôt Git avec la commande de build `npm run build` et le dossier de sortie `dist`.
+3. Notez l'adresse HTTPS donnée au projet (de la forme `https://….pages.dev`).
+
+**Option B : GitHub Pages**
+1. Mettez le projet dans un dépôt GitHub.
+2. Dans les paramètres du dépôt, section Pages, choisissez comme source une publication depuis une branche ou une action GitHub qui construit le site et publie le contenu de `dist/`.
+3. Notez l'adresse HTTPS donnée (de la forme `https://<compte>.github.io/<dépôt>/`). Elle comporte un sous-dossier : c'est prévu, l'application utilise des chemins relatifs.
+
+- [ ] **1.1** Ouvrir l'adresse HTTPS sur ordinateur : l'application s'affiche avec ses quatre onglets (Semaine, Courses, Batch, Réglages) et la police Nunito. Aucune erreur dans la console du navigateur.
+- [ ] **1.2** Actualiser la page, puis l'ouvrir depuis un sous-dossier si l'hébergeur en impose un : même résultat (pas de page blanche).
+
+> **Important** : `ALLOWED_ORIGIN` du relais (`relay/wrangler.toml`) doit être **l'adresse définitive de l'application**, exactement comme dans la barre d'adresse (sans barre oblique finale, ni sous-dossier : seule l'origine compte, par exemple `https://compte.github.io`). Si l'adresse change, modifiez-la et relancez `npx wrangler deploy`.
+
+## 2. Relais d'import et jeton
+
+Suivre `relay/README.md` (compte Cloudflare gratuit, `npx wrangler deploy`, `npx wrangler secret put RELAY_TOKEN` avec un jeton long et aléatoire).
+
+- [ ] **2.1** Le test `curl` du guide (avec `Origin` et `X-Relay-Token`) répond `200` et un JSON `{"html": …, "finalUrl": …}`.
+- [ ] **2.2** Le même test sans `X-Relay-Token`, ou avec une mauvaise valeur, répond `403`.
+- [ ] **2.3** Le même test avec une adresse interne (par exemple `http://localhost/`) répond `400`.
+
+## 3. Installation sur le téléphone
+
+- [ ] **3.1** Ouvrir l'adresse de l'application dans Chrome (Android) ou Safari (iPhone/iPad).
+- [ ] **3.2** Android : menu du navigateur, « Installer l'application » ou « Ajouter à l'écran d'accueil ». iPhone : bouton Partager, « Sur l'écran d'accueil ».
+- [ ] **3.3** Une icône verte avec un bol crème et une pastille abricot apparaît, nommée « Batch bébé ». Sur Android, l'icône reste lisible une fois découpée en rond ou en carré arrondi (icône « maskable »).
+- [ ] **3.4** L'ouvrir depuis l'écran d'accueil : l'application s'affiche en plein écran, sans barre d'adresse, en portrait, avec la barre d'état verte.
+
+## 4. Réglages : clé d'accès à l'IA et relais
+
+- [ ] **4.1** Réglages : choisir la tranche d'âge de bébé.
+- [ ] **4.2** Saisir la clé d'accès à l'IA (champ masqué, bouton pour l'afficher). Un message précise qu'elle reste sur l'appareil et n'est pas incluse dans la sauvegarde. Le modèle par défaut affiché est `claude-sonnet-5-5`.
+- [ ] **4.3** Saisir l'adresse du relais (`https://….workers.dev`) et le jeton du relais. Fermer complètement l'application, la rouvrir : les trois valeurs sont toujours là.
+- [ ] **4.4** La page Réglages indique que l'application est une aide et non un avis médical.
+
+## 5. Générer une semaine avec une vraie clé
+
+Prérequis : Internet, clé saisie.
+
+- [ ] **5.1** Onglet Semaine : appuyer sur « Composer la semaine ». Un état d'attente s'affiche, puis **12 repas** (lundi à samedi, midi et soir), chacun avec un plat et un fruit. Compter une à plusieurs minutes.
+- [ ] **5.2** Regarder, repas par repas, ce que propose l'IA :
+  - les **textures** correspondent à l'âge (lisse, écrasé ou morceaux) et il y a au moins deux textures différentes dans la semaine quand l'âge le permet ;
+  - **aucun sel ni sucre ajouté**, pas de miel avant 12 mois, pas de noix entières ni de petits fruits ronds entiers aux âges à risque ;
+  - les **quantités** par portion sont plausibles pour l'âge (ni minuscules, ni excessives) ;
+  - les légumes et fruits sont **de saison** pour le mois du lundi de la semaine (en hiver, un légume surgelé nature est signalé « surgelé » ; jamais de conserve) ;
+  - **au plus 2 repas identiques** dans la semaine ; la viande, le poisson, l'œuf et les légumineuses sont variés.
+- [ ] **5.3** Remplacer un repas (bouton « Remplacer ») : le nouveau repas respecte les mêmes règles. « Garder » sur une recette générée l'ajoute à la bibliothèque.
+- [ ] **5.4** Sans clé (la retirer dans Réglages) ou sans connexion : le message est clair dans l'écran Semaine, aucune erreur brute, aucune semaine enregistrée ou modifiée.
+- [ ] **5.5** Changer de tranche d'âge : l'application propose de régénérer la semaine en cours ; « Garder la semaine actuelle » la laisse intacte.
+
+## 6. Liste de courses
+
+- [ ] **6.1** Onglet Courses : les ingrédients sont regroupés par rayon, avec les quantités cumulées pour les 12 repas (plats et fruits).
+- [ ] **6.2** Cocher des articles (toute la ligne est cliquable) puis changer d'onglet et revenir, ou fermer l'application : les coches sont conservées.
+- [ ] **6.3** « Copier la liste » puis coller dans une application de notes : le texte est lisible et complet. Le message « Liste copiée » apparaît.
+
+## 7. Session de batchcooking
+
+- [ ] **7.1** Onglet Batch : le déroulé s'affiche pas à pas, avec une barre de progression par étape.
+- [ ] **7.2** Pendant la session, l'**écran reste allumé** (laisser le téléphone sans y toucher plus longtemps que le délai de veille habituel). Si votre navigateur ne gère pas cette fonction, l'écran le dit.
+- [ ] **7.3** Avancer de quelques étapes, passer dans une autre application ou un autre onglet, puis revenir : **l'étape en cours est retrouvée** ; fermer puis rouvrir l'application la retrouve aussi.
+- [ ] **7.4** Les rappels de décongélation (la veille du repas) correspondent aux repas stockés au congélateur ; les repas des premiers jours (lundi, début de mardi) restent au frigo.
+- [ ] **7.5** « Terminer la session » (dernière étape) affiche un écran de fin, avec la possibilité de revoir les étapes ou de retourner à la semaine.
+
+## 8. Import d'une recette par adresse
+
+Prérequis : relais configuré (point 4.3). Réglages, « Importer une recette ».
+
+- [ ] **8.1** Page avec données de recette (un site de recettes courant) : après « Importer », un aperçu s'affiche (ingrédients, adaptations proposées pour bébé) ; « Enregistrer dans la bibliothèque » l'ajoute.
+- [ ] **8.2** Page **sans données de recette** (un article de blog quelconque) : message « Aucune recette n'a été trouvée sur cette page. » et proposition de coller le texte.
+- [ ] **8.3** Repli copier-coller : coller le texte d'une recette dans la zone prévue, « Importer le texte » : même aperçu qu'en 8.1.
+- [ ] **8.4** Ingrédient sans équivalent dans le référentiel, ou recette contenant par exemple du sel ou du miel pour un bébé trop jeune : l'application indique l'ingrédient en cause ou la raison, et n'enregistre pas la recette.
+- [ ] **8.5** Relais mal réglé (mauvais jeton) : message d'erreur en français, sans blocage de l'application.
+
+## 9. Lecture hors connexion
+
+Prérequis : une semaine générée et l'application ouverte au moins une fois avec Internet depuis l'écran d'accueil.
+
+- [ ] **9.1** Activer le mode avion, fermer complètement l'application et la rouvrir : elle s'ouvre.
+- [ ] **9.2** Les onglets Semaine, Courses et Batch affichent la semaine, la liste et le déroulé (lecture seule possible, coches et étapes comprises).
+- [ ] **9.3** « Composer la semaine », « Remplacer » et « Importer » affichent un message clair indiquant qu'il faut une connexion, sans erreur technique.
+- [ ] **9.4** Désactiver le mode avion : tout refonctionne sans réinstaller.
+
+## 10. Sauvegarde
+
+- [ ] **10.1** Réglages, « Exporter mes données » : un fichier JSON est téléchargé. L'ouvrir dans un éditeur de texte : il **ne contient ni la clé d'accès à l'IA ni le jeton du relais**.
+- [ ] **10.2** Modifier quelque chose (cocher un article, par exemple), puis « Importer une sauvegarde » avec ce fichier : une confirmation irréversible est demandée ; après confirmation, les données reviennent à l'état de l'export. La clé et le jeton sont toujours saisis.
+- [ ] **10.3** Importer un fichier qui n'est pas une sauvegarde (une photo, un JSON quelconque, un fichier tronqué) : l'import est refusé avec le message « vos données n'ont pas été modifiées » et rien ne change.
+
+## 11. À faire relire par le pédiatre
+
+Les tables suivantes sont marquées `provisional: true` (état dans `DATA_STATUS`, `src/data/sources.ts`) et **doivent être relues par le pédiatre** avant usage réel. Chaque table porte l'adresse de sa source (Santé publique France / PNNS) ; certains chiffres sont des repères prudents d'auteur, pas des valeurs lues sur ces pages.
+
+- [ ] `src/data/foods.ts` : aliments, saisons, âges minimum, allergènes, familles de goûts.
+- [ ] `src/data/pairings.ts` : associations d'aliments autorisées et interdites.
+- [ ] `src/data/portions.ts` : portions de référence par tranche d'âge (plafonds de protéines et bornes par repas).
+- [ ] `src/domain/ages.ts` : tranches d'âge et textures autorisées.
+- [ ] `src/domain/storage.ts` : durées de conservation (48 h au frigo, heures de la session et des repas, rappel de décongélation la veille).
+- [ ] `src/domain/planner.ts` : répartition des protéines (au moins 3 catégories différentes aux repas du midi).
+
+## Problèmes connus
+
+- Aucun test n'a été exécuté contre la **vraie API Claude** ni dans l'**environnement Cloudflare Workers** : le comportement réel (coût, durée de génération, limites de débit, réponses inattendues) est à observer aux points 2, 5 et 8.
+- **Données provisoires** : voir le point 11. Les recettes générées respectent ces tables, pas un avis médical.
+- Les **vignettes en pictogrammes** ne concernent que les recettes générées ; une recette importée affiche sa photo quand elle a pu être récupérée, sinon pas de vignette.
+- **Premier chargement obligatoire en ligne** : sans cela, rien n'est disponible hors connexion. Après une mise à jour de l'application, la nouvelle version peut n'apparaître qu'à la réouverture suivante.
+- L'**écran allumé pendant la session** dépend du navigateur ; sans cette fonction, l'écran s'éteint (un message le signale).
+- Aucune **politique de sécurité de contenu** (CSP) n'est posée : à vérifier dans un vrai navigateur avant la mise en ligne.
+- Le fichier JavaScript de l'application dépasse 500 ko (avertissement du build) : sans conséquence fonctionnelle, mais le premier chargement est un peu plus long sur une connexion lente.
