@@ -231,13 +231,11 @@ export async function importRecipe(ai: AiClient, input: ImportInput, ctx: Valida
     note: s.note,
   }))
   // Garantie : chaque ingrédient final figure dans au moins une étape (sinon il disparaîtrait du déroulé de batch).
+  // Les ingrédients non cités vont dans une NOUVELLE étape « préparer » en tête, jamais dans une étape existante :
+  // sinon ils emprunteraient la citation (mixer, écraser, cuisson) sur laquelle reposent les règles d'étouffement.
   const cited = new Set(steps.flatMap((s) => s.foodIds))
   const missing = [...kept].filter((id) => !cited.has(id))
-  if (steps.length === 0) {
-    if (missing.length > 0) steps.push({ op: 'preparer', foodIds: missing, minutes: 5, note: 'Préparer les ingrédients.' })
-  } else {
-    steps[0].foodIds.push(...missing)
-  }
+  if (missing.length > 0) steps.unshift({ op: 'preparer', foodIds: missing, minutes: 5, note: 'Préparer les ingrédients.' })
   const band = AGE_BANDS[ctx.band]
   const recipe: Recipe = {
     id: crypto.randomUUID(),

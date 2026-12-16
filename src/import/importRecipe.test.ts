@@ -211,7 +211,7 @@ describe('importRecipe', () => {
     expect(res.ok && res.recipe.steps.map((s) => s.foodIds)).toEqual([['carotte', 'pomme-de-terre'], ['pomme-de-terre']])
   })
 
-  it('attaches a substituted ingredient that no step cites to the first step', async () => {
+  it('puts a substituted ingredient that no step cites in a new leading preparer step, never in an existing step', async () => {
     const res = await importRecipe(
       fakeAi(
         draft({
@@ -228,7 +228,77 @@ describe('importRecipe', () => {
       { kind: 'text', text: 'x' },
       ctx,
     )
-    expect(res.ok && res.recipe.steps.map((s) => s.foodIds)).toEqual([['carotte', 'pomme-de-terre'], ['carotte']])
+    expect(res.ok && res.recipe.steps).toEqual([
+      { op: 'preparer', foodIds: ['pomme-de-terre'], minutes: 5, note: 'Préparer les ingrédients.' },
+      { op: 'vapeur', foodIds: ['carotte'], minutes: 20, note: 'Cuire.' },
+      { op: 'ecraser', foodIds: ['carotte'], minutes: 3, note: 'Écraser.' },
+    ])
+  })
+
+  it('adds a separate leading preparer step even when the recipe already starts with a preparer step', async () => {
+    const res = await importRecipe(
+      fakeAi(
+        draft({
+          steps: [
+            { op: 'preparer', foodIds: ['carotte'], minutes: 5, note: 'Éplucher.' },
+            { op: 'vapeur', foodIds: ['carotte'], minutes: 20, note: 'Cuire.' },
+            { op: 'ecraser', foodIds: ['carotte'], minutes: 3, note: 'Écraser.' },
+          ],
+          sourceIngredients: [
+            { text: '300 g de carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
+            { text: '100 g de riz', foodId: 'riz', closestFoodId: null, gramsPerPortion: 30, isSeasoning: false },
+          ],
+        }),
+      ),
+      { kind: 'text', text: 'x' },
+      ctx,
+    )
+    expect(res.ok && res.recipe.steps.map((s) => [s.op, s.foodIds])).toEqual([
+      ['preparer', ['riz']],
+      ['preparer', ['carotte']],
+      ['vapeur', ['carotte']],
+      ['ecraser', ['carotte']],
+    ])
+  })
+
+  it('refuses a round food left uncited while the first step is a mixer (the leftover must not borrow that citation)', async () => {
+    const res = await importRecipe(
+      fakeAi(
+        draft({
+          steps: [{ op: 'mixer', foodIds: ['carotte'], minutes: 3, note: 'Mixer.' }],
+          sourceIngredients: [
+            { text: '300 g de carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
+            { text: '50 g de myrtilles', foodId: 'myrtille', closestFoodId: null, gramsPerPortion: 20, isSeasoning: false },
+          ],
+        }),
+      ),
+      { kind: 'text', text: 'x' },
+      ctx,
+    )
+    expect(res.ok).toBe(false)
+    if (res.ok) return
+    expect(res.reason).toBe('violations')
+    expect(res.reason === 'violations' && res.violations?.map((v) => v.code)).toContain('CHOKING')
+  })
+
+  it('still accepts a recipe whose uncited ingredient is not risky, via the new leading preparer step', async () => {
+    const res = await importRecipe(
+      fakeAi(
+        draft({
+          steps: [{ op: 'mixer', foodIds: ['carotte'], minutes: 3, note: 'Mixer.' }],
+          sourceIngredients: [
+            { text: '300 g de carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
+            { text: '100 g de riz', foodId: 'riz', closestFoodId: null, gramsPerPortion: 30, isSeasoning: false },
+          ],
+        }),
+      ),
+      { kind: 'text', text: 'x' },
+      ctx,
+    )
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(res.recipe.steps[0]).toEqual({ op: 'preparer', foodIds: ['riz'], minutes: 5, note: 'Préparer les ingrédients.' })
+    expect(res.recipe.steps[1]).toMatchObject({ op: 'mixer', foodIds: ['carotte'] })
   })
 
   it('adds a preparer step when the recipe has no steps', async () => {
@@ -438,6 +508,7 @@ describe('importRecipe', () => {
         draft({
           minAgeMonths: 12,
           textures: { '12-24': 'morceaux' },
+          steps: [{ op: 'vapeur', foodIds: ['concombre'], minutes: 10, note: 'Cuire.' }],
           sourceIngredients: [
             { text: '300 g de concombre', foodId: 'concombre', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
           ],
@@ -453,6 +524,10 @@ describe('importRecipe', () => {
     const res = await importRecipe(
       fakeAi(
         draft({
+          steps: [
+            { op: 'vapeur', foodIds: ['concombre'], minutes: 10, note: 'Cuire.' },
+            { op: 'ecraser', foodIds: ['concombre'], minutes: 3, note: 'Écraser.' },
+          ],
           sourceIngredients: [{ text: 'concombre', foodId: 'concombre', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false }],
         }),
       ),

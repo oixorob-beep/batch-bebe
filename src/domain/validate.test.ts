@@ -402,6 +402,33 @@ describe('validateRecipe: choking, declared texture and free text', () => {
     expect(forbiddenWordsIn('Pas de sel mais du sel.')).toEqual(['sel'])
   })
 
+  it('allows « noisette de beurre » and finely ground almond/hazelnut, accents and case ignored', () => {
+    for (const text of [
+      'Une noisette de beurre.', 'UNE NOISETTE DE BEURRE', 'Ajouter de la poudre d’amande.', "Poudre d'amande", 'POUDRE D’AMANDE',
+      'De l’amande en poudre.', 'Amande EN Poudre', 'Une cuillère de poudre de noisette.', 'Noisette en poudre', 'noisette en POUDRE',
+    ]) {
+      expect(forbiddenWordsIn(text), text).toEqual([])
+    }
+  })
+
+  it('still flags a bare almond/hazelnut word, alone or next to an allowed phrase', () => {
+    expect(forbiddenWordsIn('Une amande entière.')).toEqual(['amande', 'entière'])
+    expect(forbiddenWordsIn('Des noisettes entières.')).toEqual(['noisettes', 'entières'])
+    expect(forbiddenWordsIn('Des amandes.')).toEqual(['amandes'])
+    expect(forbiddenWordsIn('De la poudre d’amande et des amandes.')).toEqual(['amandes'])
+    expect(forbiddenWordsIn('Une noisette de beurre et une noisette.')).toEqual(['noisette'])
+    expect(forbiddenWordsIn('Amande en poudre et noisettes entières.')).toEqual(['noisettes', 'entières'])
+  })
+
+  it('allows « bouillon de cuisson » and « eau de cuisson » only', () => {
+    for (const text of ['Garder le bouillon de cuisson.', 'BOUILLON DE CUISSON', 'Mixer avec un peu d’eau de cuisson.', 'Eau de cuisson']) {
+      expect(forbiddenWordsIn(text), text).toEqual([])
+    }
+    expect(forbiddenWordsIn('Du bouillon de légumes maison.')).toEqual(['bouillon'])
+    expect(forbiddenWordsIn('Un cube de bouillon.')).toEqual(['bouillon'])
+    expect(forbiddenWordsIn('Du bouillon de cuisson et un cube de bouillon.')).toEqual(['bouillon'])
+  })
+
   it('forbiddenWordsIn reports the displayed form of each word once', () => {
     expect(forbiddenWordsIn('SALÉE, salée et sale')).toEqual(['salée', 'salé'])
     expect(forbiddenWordsIn('Entière  ou ENTIERS')).toEqual(['entière', 'entiers'])

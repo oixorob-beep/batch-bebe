@@ -115,6 +115,13 @@ const ALLOWED_PHRASES: readonly string[] = [
   'naturellement sucrés',
   'naturellement sucrées',
   'sans sel ajouté',
+  'noisette de beurre',
+  'poudre d\'amande',
+  'amande en poudre',
+  'poudre de noisette',
+  'noisette en poudre',
+  'bouillon de cuisson',
+  'eau de cuisson',
 ].map((p) => normalizeText(p))
 
 /** Mots interdits trouvés dans un texte libre, après retrait des tournures autorisées. */
