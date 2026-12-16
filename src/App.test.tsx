@@ -86,7 +86,18 @@ describe('App', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Lancer la session du dimanche' }))
 
-    expect(screen.getByRole('heading', { name: 'Session du dimanche' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Étape 1 sur 1' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Batch' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('switches to the Semaine tab from the empty Batch state', async () => {
+    const user = userEvent.setup()
+    render(<App services={await fakeServices()} />)
+    await user.click(screen.getByRole('button', { name: 'Batch' }))
+
+    await user.click(await screen.findByRole('button', { name: 'Aller à la semaine' }))
+
+    expect(screen.getByRole('heading', { name: 'Vos 12 repas' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Semaine' })).toHaveAttribute('aria-current', 'page')
   })
 })

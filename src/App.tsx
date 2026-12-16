@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from 'cn'
+import { BatchScreen } from './ui/screens/BatchScreen'
 import { ShoppingScreen } from './ui/screens/ShoppingScreen'
 import { WeekScreen } from './ui/screens/WeekScreen'
 import { AppStateProvider, createDefaultServices, ServicesProvider, type Services } from './ui/services'
@@ -9,7 +10,7 @@ type TabId = 'semaine' | 'courses' | 'batch' | 'reglages'
 const TABS: { id: TabId; label: string; screen: (go: (tab: TabId) => void) => ReactNode }[] = [
   { id: 'semaine', label: 'Semaine', screen: (go) => <WeekScreen onStartSession={() => go('batch')} /> },
   { id: 'courses', label: 'Courses', screen: (go) => <ShoppingScreen onGoToWeek={() => go('semaine')} /> },
-  { id: 'batch', label: 'Batch', screen: () => <h1 className="text-2xl font-bold">Session du dimanche</h1> },
+  { id: 'batch', label: 'Batch', screen: (go) => <BatchScreen onGoToWeek={() => go('semaine')} /> },
   { id: 'reglages', label: 'Réglages', screen: () => <h1 className="text-2xl font-bold">Réglages</h1> },
 ]
 
