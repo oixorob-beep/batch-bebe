@@ -8,11 +8,12 @@ import { makeRecipe, uniqueDbName } from '../../db/fixtures'
 import { buildBatchSequence } from '../../domain/batch'
 import { assignStorage, defrostPlan } from '../../domain/storage'
 import type { Day, RecipeStep, Slot, Week } from '../../domain/types'
-import { AppStateProvider, ServicesProvider, type Services } from '../services'
+import { AppStateProvider, ServicesProvider, useAppState, type Services } from '../services'
 import { BatchScreen, formatDuration } from './BatchScreen'
 
 const MONDAY = '2026-12-14'
 const STORAGE_KEY = `batch-bebe:batch-step:${MONDAY}`
+const SIG = 'preparer|vapeur|mixer'
 const DAYS: Day[] = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi']
 
 /**
@@ -43,13 +44,23 @@ function sessionWeek(opts: { freezer?: boolean } = {}): Week {
 
 const noAi: AiClient = { callTool: vi.fn() as unknown as AiClient['callTool'] }
 
+function ReloadButton() {
+  const { reload } = useAppState()
+  return (
+    <button type="button" onClick={() => void reload()}>
+      Recharger la semaine
+    </button>
+  )
+}
+
 async function setup(opts: { week?: Week | null; onGoToWeek?: () => void } = {}) {
   const db = await openDb(uniqueDbName())
   const week = opts.week === undefined ? sessionWeek() : opts.week
   if (week) await db.weeks.put(week)
+  const clock = { date: new Date(2026, 11, 13, 10) }
   const services: Services = {
     db,
-    now: () => new Date(2026, 11, 13, 10),
+    now: () => clock.date,
     foods: FOODS,
     aiFactory: () => noAi,
     fetchImpl: vi.fn() as unknown as typeof fetch,
@@ -59,12 +70,13 @@ async function setup(opts: { week?: Week | null; onGoToWeek?: () => void } = {})
     <ServicesProvider services={services}>
       <AppStateProvider>
         <BatchScreen onGoToWeek={opts.onGoToWeek} />
+        <ReloadButton />
       </AppStateProvider>
     </ServicesProvider>
   )
   const view = render(ui)
   await waitFor(() => expect(screen.queryByText('Chargement…')).not.toBeInTheDocument())
-  return { db, user, view, ui }
+  return { db, user, view, ui, clock }
 }
 
 const expected = (week: Week = sessionWeek()) => buildBatchSequence(week)
@@ -104,6 +116,9 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
+  // Retire les propriétés posées sur les objets globaux : les prototypes reprennent la main.
+  delete (document as { visibilityState?: unknown }).visibilityState
+  delete (navigator as { wakeLock?: unknown }).wakeLock
 })
 
 describe('formatDuration', () => {
@@ -245,6 +260,28 @@ describe('BatchScreen', () => {
       await waitFor(() => expect(lock.request).toHaveBeenCalledTimes(2))
     })
 
+    it('does not request a second lock when the page becomes visible while the first request is pending', async () => {
+      let resolve!: (s: FakeSentinel) => void
+      const sentinel: FakeSentinel = { released: false, release: vi.fn(async () => undefined) }
+      const lock = mockWakeLock(() => new Promise<FakeSentinel>((r) => (resolve = r)))
+      const { view } = await setup()
+      await waitFor(() => expect(lock.request).toHaveBeenCalledTimes(1))
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(lock.request).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        resolve(sentinel)
+      })
+      // The late lock is kept, then released on unmount.
+      expect(sentinel.release).not.toHaveBeenCalled()
+      view.unmount()
+      expect(sentinel.release).toHaveBeenCalled()
+    })
+
     it('does not request it while the page is hidden', async () => {
       const lock = mockWakeLock()
       await setup()
@@ -255,7 +292,6 @@ describe('BatchScreen', () => {
         document.dispatchEvent(new Event('visibilitychange'))
       })
       expect(lock.request).toHaveBeenCalledTimes(1)
-      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     })
 
     it('still works when navigator.wakeLock is missing', async () => {
@@ -292,7 +328,7 @@ describe('BatchScreen', () => {
     it('saves the step in localStorage and restores it after a remount', async () => {
       const { user, view, ui } = await setup()
       await next(user)
-      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 1, length: 3 })
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 1, length: 3, sig: SIG })
 
       view.unmount()
       render(ui)
@@ -303,9 +339,9 @@ describe('BatchScreen', () => {
       const { user } = await setup()
       await next(user)
       await next(user)
-      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 2, length: 3 })
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 2, length: 3, sig: SIG })
       await user.click(screen.getByRole('button', { name: 'Retour' }))
-      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 1, length: 3 })
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 1, length: 3, sig: SIG })
     })
 
     it('discards the stored step when the sequence length changed', async () => {
@@ -314,8 +350,46 @@ describe('BatchScreen', () => {
       expect(screen.getByRole('heading', { level: 1, name: 'Étape 1 sur 3' })).toBeInTheDocument()
     })
 
+    it('discards the stored step when the steps differ but the length is the same', async () => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ index: 2, length: 3, sig: 'preparer|four|mixer' }))
+      await setup()
+      expect(screen.getByRole('heading', { level: 1, name: 'Étape 1 sur 3' })).toBeInTheDocument()
+    })
+
+    it('discards an old entry written without a signature', async () => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ index: 2, length: 3 }))
+      await setup()
+      expect(screen.getByRole('heading', { level: 1, name: 'Étape 1 sur 3' })).toBeInTheDocument()
+    })
+
+    it('removes the stored positions of other weeks when writing, and leaves unrelated keys alone', async () => {
+      localStorage.setItem('batch-bebe:batch-step:2026-12-07', JSON.stringify({ index: 1, length: 3, sig: SIG }))
+      localStorage.setItem('batch-bebe:batch-step:2026-11-30', JSON.stringify({ index: 0, length: 3, sig: SIG }))
+      localStorage.setItem('batch-bebe:settings-cache', 'garde')
+      const { user } = await setup()
+      await next(user)
+      expect(localStorage.getItem('batch-bebe:batch-step:2026-12-07')).toBeNull()
+      expect(localStorage.getItem('batch-bebe:batch-step:2026-11-30')).toBeNull()
+      expect(localStorage.getItem('batch-bebe:settings-cache')).toBe('garde')
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 1, length: 3, sig: SIG })
+    })
+
+    it('re-reads the position when the week changes while the screen is mounted', async () => {
+      const { db, user, clock } = await setup()
+      await next(user)
+      expect(screen.getByRole('heading', { level: 1, name: 'Étape 2 sur 3' })).toBeInTheDocument()
+
+      const nextMonday = '2026-12-21'
+      await db.weeks.put({ ...sessionWeek(), mondayISO: nextMonday })
+      localStorage.setItem(`batch-bebe:batch-step:${nextMonday}`, JSON.stringify({ index: 2, length: 3, sig: SIG }))
+      clock.date = new Date(2026, 11, 20, 10)
+      await user.click(screen.getByRole('button', { name: 'Recharger la semaine' }))
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Étape 3 sur 3' })).toBeInTheDocument()
+    })
+
     it('clamps a stored index that is out of range', async () => {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ index: 99, length: 3 }))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ index: 99, length: 3, sig: SIG }))
       await setup()
       expect(screen.getByRole('heading', { level: 1, name: 'Étape 3 sur 3' })).toBeInTheDocument()
     })
@@ -323,10 +397,10 @@ describe('BatchScreen', () => {
     it.each([
       ['not json', 'oups'],
       ['a bare number', '2'],
-      ['a non-numeric index', JSON.stringify({ index: 'deux', length: 3 })],
+      ['a non-numeric index', JSON.stringify({ index: 'deux', length: 3, sig: SIG })],
       ['null', 'null'],
       ['an array', '[1,3]'],
-      ['a missing length', JSON.stringify({ index: 2 })],
+      ['a missing length', JSON.stringify({ index: 2, sig: SIG })],
     ])('ignores a garbage stored value (%s)', async (_label, raw) => {
       localStorage.setItem(STORAGE_KEY, raw)
       await setup()
@@ -334,7 +408,7 @@ describe('BatchScreen', () => {
     })
 
     it('keeps one position per week', async () => {
-      localStorage.setItem('batch-bebe:batch-step:2026-12-07', JSON.stringify({ index: 2, length: 3 }))
+      localStorage.setItem('batch-bebe:batch-step:2026-12-07', JSON.stringify({ index: 2, length: 3, sig: SIG }))
       await setup()
       expect(screen.getByRole('heading', { level: 1, name: 'Étape 1 sur 3' })).toBeInTheDocument()
     })
@@ -374,7 +448,7 @@ describe('BatchScreen', () => {
       const plan = defrostPlan(week.meals)
       expect(plan.length).toBeGreaterThan(1)
       for (const group of plan) {
-        const heading = screen.getByRole('heading', { name: group.day.charAt(0).toUpperCase() + group.day.slice(1) })
+        const heading = screen.getByRole('heading', { name: `À sortir ${group.day}` })
         const list = heading.nextElementSibling as HTMLElement
         for (const line of group.items) expect(within(list).getByText(line)).toBeInTheDocument()
         expect(within(list).getAllByRole('listitem')).toHaveLength(group.items.length)
@@ -399,7 +473,7 @@ describe('BatchScreen', () => {
       await user.click(screen.getByRole('button', { name: 'Terminer la session' }))
       await user.click(screen.getByRole('button', { name: 'Revoir les étapes' }))
       expect(screen.getByRole('heading', { level: 1, name: 'Étape 1 sur 3' })).toBeInTheDocument()
-      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 0, length: 3 })
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ index: 0, length: 3, sig: SIG })
     })
 
     it('the primary button reads "Étape suivante" before the last step', async () => {
@@ -465,6 +539,27 @@ describe('BatchScreen', () => {
       expect(screen.getByRole('img', { name: 'Préparer' })).toBeInTheDocument()
       const served = screen.getByRole('list', { name: 'Servira pour' })
       expect(within(served).getByLabelText('Lundi midi')).toBeInTheDocument()
+    })
+
+    it('pins the action bar above the tab bar so it stays visible with a long list', async () => {
+      await setup()
+      const bar = screen.getByRole('button', { name: 'Étape suivante' }).parentElement as HTMLElement
+      expect(bar).toBe(screen.getByRole('button', { name: 'Retour' }).parentElement)
+      expect(bar.className).toContain('sticky')
+      expect(bar.className).toContain('bottom-[calc(var(--tabbar-h)+env(safe-area-inset-bottom))]')
+      expect(bar.className).toContain('bg-fond')
+      expect(bar.className).toContain('border-t')
+    })
+
+    it('uses 16 px text for the meal chips and the wake-lock hint', async () => {
+      await setup()
+      const served = screen.getByRole('list', { name: 'Servira pour' })
+      for (const chip of within(served).getAllByRole('listitem')) {
+        expect(chip.className).toContain('text-base')
+        expect(chip.className).not.toContain('text-sm')
+      }
+      const hint = screen.getByText("L'écran peut s'éteindre pendant la cuisine.")
+      expect(hint.className).toContain('text-base')
     })
 
     it('uses controls of at least 44 px', async () => {

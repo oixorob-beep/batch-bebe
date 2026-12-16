@@ -36,7 +36,7 @@ function Shell() {
       <main className="flex-1 p-4 pb-[calc(6rem+env(safe-area-inset-bottom))]">{current.screen(setActive)}</main>
       <nav
         aria-label="Navigation principale"
-        className="fixed inset-x-0 bottom-0 flex gap-2 border-t border-bordure bg-carte p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
+        className="fixed inset-x-0 bottom-0 flex h-[calc(var(--tabbar-h)+env(safe-area-inset-bottom))] gap-2 border-t border-bordure bg-carte p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
       >
         {TABS.map((tab) => (
           <button

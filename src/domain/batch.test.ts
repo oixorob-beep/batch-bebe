@@ -104,6 +104,15 @@ describe('buildBatchSequence', () => {
     expect(buildBatchSequence(week).steps[0].minutes).toBe(25)
   })
 
+  it('rounds fractional minutes up to integers (and the total is the sum of the rounded steps)', () => {
+    const a = recipe('a', 'midi', [], [step('preparer', 10.2), step('vapeur', 14.0000000001), step('mixer', 4.5)])
+    const week = makeWeek(() => a, () => emptyFruit)
+    const result = buildBatchSequence(week)
+    expect(result.steps.map((s) => s.minutes)).toEqual([11, 14, 5])
+    expect(result.totalMinutes).toBe(30)
+    expect(Number.isInteger(result.totalMinutes)).toBe(true)
+  })
+
   it('totalMinutes is the sum of step minutes', () => {
     const a = recipe('a', 'midi', [], [step('preparer', 10), step('vapeur', 20), step('mixer', 5)])
     const b = recipe('b', 'soir', [], [step('vapeur', 30), step('portionner', 7)])

@@ -112,7 +112,7 @@ export function buildBatchSequence(week: Week): { steps: BatchStep[]; totalMinut
       id: op,
       op,
       title: OPERATION_TITLES[op],
-      minutes: Math.max(0, ...members.map((m) => m.step.minutes)),
+      minutes: Math.ceil(Math.max(0, ...members.map((m) => m.step.minutes)) - 1e-6),
       items,
       serves: [...served].map((m) => ({ day: m.day, slot: m.slot })),
       notes,

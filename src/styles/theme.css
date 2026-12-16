@@ -20,6 +20,9 @@
   --morceaux-fond: #f9ddd3;
   --morceaux-texte: #8f3f26;
 
+  /* Hauteur de la barre d'onglets (hors zone de sécurité) : 44 px de bouton + 2 x 8 px de marge + 1 px de bordure. */
+  --tabbar-h: 3.8125rem;
+
   --rayon: 16px;
   --hauteur-controle: 44px; /* cible tactile minimale : appliquée explicitement aux composants (h-11 / size-11) */
 

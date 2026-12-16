@@ -31,34 +31,46 @@ const SLOT_LABEL: Record<Slot, string> = { midi: 'midi', soir: 'soir' }
 
 const shortMeal = (m: MealRef): string => `${DAY_SHORT[m.day]} ${SLOT_LABEL[m.slot]}`
 const longMeal = (m: MealRef): string => `${m.day.charAt(0).toUpperCase()}${m.day.slice(1)} ${SLOT_LABEL[m.slot]}`
-const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1)
 
 // --- Position persistée -------------------------------------------------------------------------
 
-const stepKey = (mondayISO: string): string => `batch-bebe:batch-step:${mondayISO}`
+const STEP_PREFIX = 'batch-bebe:batch-step:'
+const stepKey = (mondayISO: string): string => `${STEP_PREFIX}${mondayISO}`
+
+/** Signature courte du déroulé : change dès qu'une étape apparaît, disparaît ou change de place. */
+const signatureOf = (steps: BatchStep[]): string => steps.map((s) => s.id).join('|')
 
 /**
  * Étape enregistrée pour cette semaine, ou 0. Un accès au stockage peut échouer (mode privé, quota) et la
- * valeur peut être corrompue : tout est toléré. Si le nombre d'étapes a changé (semaine régénérée), la
- * position est abandonnée.
+ * valeur peut être corrompue : tout est toléré. Si le déroulé a changé (semaine régénérée : nombre d'étapes
+ * ou signature différents, ou ancienne entrée sans signature), la position est abandonnée.
  */
-function readStoredStep(mondayISO: string, length: number): number {
+function readStoredStep(mondayISO: string, steps: BatchStep[]): number {
   try {
     const raw = localStorage.getItem(stepKey(mondayISO))
     if (raw === null) return 0
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 0
-    const { index, length: storedLength } = parsed as { index?: unknown; length?: unknown }
-    if (typeof index !== 'number' || !Number.isFinite(index) || storedLength !== length) return 0
-    return Math.min(Math.max(Math.trunc(index), 0), length - 1)
+    const { index, length, sig } = parsed as { index?: unknown; length?: unknown; sig?: unknown }
+    if (typeof index !== 'number' || !Number.isFinite(index)) return 0
+    if (length !== steps.length || sig !== signatureOf(steps)) return 0
+    return Math.min(Math.max(Math.trunc(index), 0), steps.length - 1)
   } catch {
     return 0
   }
 }
 
-function writeStoredStep(mondayISO: string, index: number, length: number): void {
+/** Enregistre la position et ne garde que la clé de la semaine courante (celles des autres semaines sont retirées). */
+function writeStoredStep(mondayISO: string, index: number, steps: BatchStep[]): void {
   try {
-    localStorage.setItem(stepKey(mondayISO), JSON.stringify({ index, length }))
+    const current = stepKey(mondayISO)
+    const stale: string[] = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key !== null && key.startsWith(STEP_PREFIX) && key !== current) stale.push(key)
+    }
+    for (const key of stale) localStorage.removeItem(key)
+    localStorage.setItem(current, JSON.stringify({ index, length: steps.length, sig: signatureOf(steps) }))
   } catch {
     // Stockage indisponible : la position reste en mémoire, rien d'autre à faire.
   }
@@ -198,7 +210,7 @@ function StepCard({ step, foods }: { step: BatchStep; foods: Food[] }) {
                   <li
                     key={`${meal.day}-${meal.slot}`}
                     aria-label={longMeal(meal)}
-                    className="rounded-full bg-lisse-fond px-3 py-1 text-sm font-bold text-lisse-texte"
+                    className="rounded-full bg-lisse-fond px-3 py-1 text-base font-bold text-lisse-texte"
                   >
                     {shortMeal(meal)}
                   </li>
@@ -252,7 +264,7 @@ function DoneView({
         ) : (
           plan.map((group) => (
             <div key={group.day} className="flex flex-col gap-1">
-              <h3 className="text-base font-extrabold text-encre">{capitalize(group.day)}</h3>
+              <h3 className="text-base font-extrabold text-encre">{`À sortir ${group.day}`}</h3>
               <ul className="flex flex-col gap-1">
                 {group.items.map((line) => (
                   <li key={line} className="text-base text-encre">
@@ -291,7 +303,7 @@ function Session({
   onGoToWeek?: () => void
 }) {
   const count = steps.length
-  const [index, setIndex] = useState(() => readStoredStep(week.mondayISO, count))
+  const [index, setIndex] = useState(() => readStoredStep(week.mondayISO, steps))
   const [done, setDone] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const { unsupported } = useWakeLock()
@@ -310,7 +322,7 @@ function Session({
     setIndex(clamped)
     setDone(false)
     setAnnouncement(`Étape ${clamped + 1} sur ${count} : ${steps[clamped].title}`)
-    writeStoredStep(week.mondayISO, clamped, count)
+    writeStoredStep(week.mondayISO, clamped, steps)
   }
 
   if (done) {
@@ -321,7 +333,7 @@ function Session({
   const isLast = index === count - 1
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-4">
+    <div className="mx-auto flex max-w-2xl flex-col gap-4 pb-2">
       <header className="flex items-start justify-between gap-3">
         <h1
           ref={headingRef}
@@ -357,7 +369,15 @@ function Session({
 
       <StepCard step={step} foods={foods} />
 
-      <div className="flex gap-3 pt-2">
+      {unsupported && (
+        <p className="text-center text-base text-texte-secondaire">L&apos;écran peut s&apos;éteindre pendant la cuisine.</p>
+      )}
+
+      {/* Barre d'actions épinglée au-dessus de la barre d'onglets : toujours à portée de pouce, même avec une longue liste. */}
+      <div
+        data-testid="batch-actions"
+        className="sticky bottom-[calc(var(--tabbar-h)+env(safe-area-inset-bottom))] z-10 -mx-4 flex gap-3 border-t border-bordure bg-fond px-4 py-3"
+      >
         <Button
           size="lg"
           variant="outline"
@@ -380,10 +400,6 @@ function Session({
           </Button>
         )}
       </div>
-
-      {unsupported && (
-        <p className="text-center text-sm text-texte-secondaire">L&apos;écran peut s&apos;éteindre pendant la cuisine.</p>
-      )}
 
       <div role="status" aria-live="polite" className="sr-only">
         {announcement}
@@ -415,7 +431,7 @@ export function BatchScreen({ onGoToWeek }: { onGoToWeek?: () => void }) {
   return (
     <Session
       // Semaine ou déroulé différents : on repart d'un état neuf (la position enregistrée est alors revérifiée).
-      key={`${week.mondayISO}:${sequence.steps.length}`}
+      key={`${week.mondayISO}:${signatureOf(sequence.steps)}`}
       week={week}
       steps={sequence.steps}
       totalMinutes={sequence.totalMinutes}
