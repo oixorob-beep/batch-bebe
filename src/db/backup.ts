@@ -3,8 +3,8 @@ import type { Recipe, Week } from '@/domain/types'
 import type { Db, PortableSettings } from './db'
 
 export class BackupError extends Error {
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
     this.name = 'BackupError'
   }
 }
@@ -96,7 +96,8 @@ const _weekCheck: z.ZodType<Week> = weekSchema
 void _recipeCheck
 void _weekCheck
 
-const DATA_URL = /^data:([^;,]*)(;base64)?,(.*)$/s
+/** Seules les images sont acceptées ; les paramètres du type (charset…) sont ignorés. */
+const DATA_URL = /^data:(image\/[^;,]+)(?:;[^;,=]+=[^;,]*)*(;base64)?,(.*)$/s
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -117,7 +118,10 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
           reader.onerror = () => reject(reader.error)
           reader.readAsArrayBuffer(blob)
         })
-  return `data:${blob.type};base64,${bytesToBase64(new Uint8Array(buffer))}`
+  // Type MIME nu (sans paramètres), pour que l'export se relise toujours.
+  const bare = blob.type.split(';')[0].trim()
+  const type = bare.startsWith('image/') ? bare : 'image/png'
+  return `data:${type};base64,${bytesToBase64(new Uint8Array(buffer))}`
 }
 
 function dataUrlToBlob(id: string, url: string): Blob {
@@ -186,7 +190,9 @@ export async function importData(db: Db, json: string): Promise<void> {
   for (const [id, url] of Object.entries(data.images)) images[id] = dataUrlToBlob(id, url)
   try {
     await db.replaceAll({ recipes: data.recipes, weeks: data.weeks, images, settings: data.settings })
-  } catch {
-    throw new BackupError('Import impossible : l’écriture a échoué, vos données n’ont pas été modifiées')
+  } catch (error) {
+    throw new BackupError('Import impossible : l’écriture a échoué, vos données n’ont pas été modifiées', {
+      cause: error,
+    })
   }
 }

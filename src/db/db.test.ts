@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { openDb } from './db'
-import { makeRecipe, makeWeek, uniqueDbName } from './fixtures'
+import { vi } from 'vitest'
+import { makeRecipe, makeWeek, snapshot, uniqueDbName } from './fixtures'
 
 describe('db', () => {
   it('settings default values', async () => {
@@ -91,22 +92,75 @@ describe('db', () => {
     expect(await db.images.get('absent')).toBeUndefined()
   })
 
-  it('replaceAll aborts the whole transaction when a write fails', async () => {
+  it('settings set ignores undefined values', async () => {
+    const db = await openDb(uniqueDbName())
+    await db.settings.set({ model: undefined, band: '6-8' })
+    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: null, relayUrl: null, model: 'claude-sonnet-5-5' })
+    await db.settings.set({ model: 'm', apiKey: 'k' })
+    await db.settings.set({ model: undefined, apiKey: undefined })
+    expect(await db.settings.get()).toMatchObject({ model: 'm', apiKey: 'k' })
+  })
+
+  async function seeded() {
     const db = await openDb(uniqueDbName())
     await db.recipes.put(makeRecipe('keep'))
-    await db.weeks.put(makeWeek('2026-12-14', 'keep'))
+    await db.weeks.put(makeWeek('2026-12-14', 'keep', ['x']))
+    await db.images.put('keepimg', new Blob(['AAA'], { type: 'image/png' }))
     await db.settings.set({ apiKey: 'secret', band: '6-8' })
+    return db
+  }
+
+  const replacement = (weeks: ReturnType<typeof makeWeek>[]) => ({
+    recipes: [makeRecipe('new')],
+    weeks,
+    images: { newimg: new Blob(['BBBB'], { type: 'image/png' }) },
+    settings: { band: '24-36' as const, relayUrl: null, model: 'm' },
+  })
+
+  it('replaceAll replaces everything and keeps the local api key', async () => {
+    const db = await seeded()
+    await db.replaceAll(replacement([makeWeek('2026-12-21', 'new')]))
+    const after = await snapshot(db)
+    expect(after.recipes.map((r) => r.id)).toEqual(['new'])
+    expect(after.weeks.map((w) => w.mondayISO)).toEqual(['2026-12-21'])
+    expect(Object.keys(after.images)).toEqual(['newimg'])
+    expect(after.settings).toEqual({ band: '24-36', apiKey: 'secret', relayUrl: null, model: 'm' })
+  })
+
+  it('replaceAll aborts the whole transaction when a write fails synchronously', async () => {
+    const db = await seeded()
+    const before = await snapshot(db)
     const bad = { ...makeWeek('2026-12-21', 'bad'), mondayISO: undefined } as never
+    await expect(db.replaceAll(replacement([bad]))).rejects.toBeDefined()
+    expect(await snapshot(db)).toEqual(before)
+  })
+
+  it('replaceAll aborts the whole transaction when the transaction fails asynchronously', async () => {
+    const db = await seeded()
+    const before = await snapshot(db)
+    const original = IDBObjectStore.prototype.put
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+      const request = original.apply(this, args)
+      // la dernière écriture (images) est acceptée, puis la transaction échoue plus tard
+      if (this.name === 'images') queueMicrotask(() => this.transaction.abort())
+      return request
+    })
+    try {
+      await expect(db.replaceAll(replacement([makeWeek('2026-12-21', 'new')]))).rejects.toBeDefined()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(await snapshot(db)).toEqual(before)
+  })
+
+  it('replaceAll writes nothing when an image cannot be read before the transaction', async () => {
+    const db = await seeded()
+    const before = await snapshot(db)
+    const unreadable = new Blob(['x'], { type: 'image/png' })
+    unreadable.arrayBuffer = () => Promise.reject(new Error('lecture impossible'))
     await expect(
-      db.replaceAll({
-        recipes: [makeRecipe('new')],
-        weeks: [bad],
-        images: {},
-        settings: { band: '24-36', relayUrl: null, model: 'm' },
-      }),
-    ).rejects.toBeDefined()
-    expect((await db.recipes.all()).map((r) => r.id)).toEqual(['keep'])
-    expect(await db.weeks.get('2026-12-14')).toBeDefined()
-    expect(await db.settings.get()).toMatchObject({ band: '6-8', apiKey: 'secret' })
+      db.replaceAll({ ...replacement([makeWeek('2026-12-21', 'new')]), images: { bad: unreadable } }),
+    ).rejects.toThrow('lecture impossible')
+    expect(await snapshot(db)).toEqual(before)
   })
 })

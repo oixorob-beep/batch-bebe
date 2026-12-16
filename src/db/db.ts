@@ -142,7 +142,8 @@ export async function openDb(name = 'batch-bebe'): Promise<Db> {
       },
       async set(patch) {
         const stored = await idb.get('settings', SETTINGS_KEY)
-        await idb.put('settings', { ...stored, ...patch }, SETTINGS_KEY)
+        const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined))
+        await idb.put('settings', { ...stored, ...defined }, SETTINGS_KEY)
       },
     },
     images: {

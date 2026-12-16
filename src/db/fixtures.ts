@@ -1,3 +1,4 @@
+import type { Db } from './db'
 import type { Day, Recipe, Slot, Week } from '@/domain/types'
 
 let counter = 0
@@ -39,4 +40,19 @@ export function makeWeek(mondayISO: string, tag: string, checked: string[] = [])
     })),
   )
   return { mondayISO, band: '9-12', meals, checked }
+}
+
+/** Contenu complet de la base, pour comparer avant/après. */
+export async function snapshot(db: Db) {
+  const images = await db.images.all()
+  const imageSummary: Record<string, { type: string; size: number; text: string }> = {}
+  for (const [id, blob] of Object.entries(images)) {
+    imageSummary[id] = { type: blob.type, size: blob.size, text: await blob.text() }
+  }
+  return {
+    recipes: (await db.recipes.all()).sort((a, b) => a.id.localeCompare(b.id)),
+    weeks: (await db.weeks.all()).sort((a, b) => a.mondayISO.localeCompare(b.mondayISO)),
+    images: imageSummary,
+    settings: await db.settings.get(),
+  }
 }

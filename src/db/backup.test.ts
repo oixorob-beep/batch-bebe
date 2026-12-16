@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BackupError, exportData, importData } from './backup'
 import { openDb } from './db'
-import { makeRecipe, makeWeek, uniqueDbName } from './fixtures'
+import { makeRecipe, makeWeek, snapshot, uniqueDbName } from './fixtures'
 
 const SECRET = 'sk-ant-SECRET-123'
 
@@ -13,15 +13,6 @@ async function seededDb() {
   await db.images.put('img1', new Blob(['PNGDATA'], { type: 'image/png' }))
   await db.settings.set({ apiKey: SECRET, band: '12-24', relayUrl: 'https://relais.exemple.workers.dev', model: 'm1' })
   return db
-}
-
-async function snapshot(db: Awaited<ReturnType<typeof openDb>>) {
-  return {
-    recipes: (await db.recipes.all()).map((r) => r.id).sort(),
-    week: await db.weeks.get('2026-12-14'),
-    image: (await db.images.get('img1'))?.size,
-    settings: await db.settings.get(),
-  }
 }
 
 describe('backup', () => {
@@ -121,11 +112,98 @@ describe('backup', () => {
     expect(await snapshot(db)).toEqual(before)
   })
 
-  it('import never takes an api key from the file', async () => {
+  it('import never takes an api key from the file and keeps the local one', async () => {
     const db = await openDb(uniqueDbName())
+    await db.settings.set({ apiKey: 'local-key' })
     const parsed = JSON.parse(await exportData(await seededDb()))
-    parsed.settings.apiKey = 'injected'
+    parsed.apiKey = 'injected-root'
+    parsed.settings.apiKey = 'injected-settings'
     await importData(db, JSON.stringify(parsed))
-    expect((await db.settings.get()).apiKey).toBeNull()
+    expect((await db.settings.get()).apiKey).toBe('local-key')
+    expect(JSON.stringify(await db.settings.get())).not.toContain('injected')
+  })
+
+  it('import rejects valid JSON of the wrong shape and leaves data untouched', async () => {
+    const db = await seededDb()
+    const before = await snapshot(db)
+    for (const json of ['null', '[]', '42', '"texte"', 'true', '{}']) {
+      await expect(importData(db, json)).rejects.toBeInstanceOf(BackupError)
+    }
+    expect(await snapshot(db)).toEqual(before)
+  })
+
+  it('import rejects an invalid week band and an invalid textures key, data untouched', async () => {
+    const db = await seededDb()
+    const before = await snapshot(db)
+    const base = JSON.parse(await exportData(db))
+
+    const badBand = structuredClone(base)
+    badBand.weeks[0].band = '3-5'
+    await expect(importData(db, JSON.stringify(badBand))).rejects.toBeInstanceOf(BackupError)
+
+    const badTextures = structuredClone(base)
+    badTextures.recipes[0].textures = { '0-1': 'lisse' }
+    await expect(importData(db, JSON.stringify(badTextures))).rejects.toBeInstanceOf(BackupError)
+
+    const badTextureValue = structuredClone(base)
+    badTextureValue.recipes[0].textures = { '9-12': 'liquide' }
+    await expect(importData(db, JSON.stringify(badTextureValue))).rejects.toBeInstanceOf(BackupError)
+
+    const badSettingsBand = structuredClone(base)
+    badSettingsBand.settings.band = 'x'
+    await expect(importData(db, JSON.stringify(badSettingsBand))).rejects.toBeInstanceOf(BackupError)
+
+    expect(await snapshot(db)).toEqual(before)
+  })
+
+  it('import ignores an unknown root key', async () => {
+    const source = await seededDb()
+    const parsed = JSON.parse(await exportData(source))
+    parsed.futur = { a: 1 }
+    const target = await openDb(uniqueDbName())
+    await importData(target, JSON.stringify(parsed))
+    const expected = await snapshot(source)
+    const actual = await snapshot(target)
+    expect(actual.recipes).toEqual(expected.recipes)
+    expect(actual.weeks).toEqual(expected.weeks)
+    expect(actual.images).toEqual(expected.images)
+  })
+
+  it('import rejects a non-image data URL and leaves data untouched', async () => {
+    const db = await seededDb()
+    const before = await snapshot(db)
+    const parsed = JSON.parse(await exportData(db))
+    parsed.images.img1 = 'data:text/html;base64,PGI+eDwvYj4='
+    await expect(importData(db, JSON.stringify(parsed))).rejects.toBeInstanceOf(BackupError)
+    expect(await snapshot(db)).toEqual(before)
+  })
+
+  it('export then import round-trips an image whose type carries parameters', async () => {
+    const source = await openDb(uniqueDbName())
+    await source.images.put('svg', new Blob(['<svg/>'], { type: 'image/svg+xml;charset=utf-8' }))
+    const json = await exportData(source)
+    expect(JSON.parse(json).images.svg).toMatch(/^data:image\/svg\+xml;base64,/)
+    const target = await openDb(uniqueDbName())
+    await importData(target, json)
+    const blob = await target.images.get('svg')
+    expect(blob?.type).toBe('image/svg+xml')
+    expect(await blob?.text()).toBe('<svg/>')
+  })
+
+  it('import wraps a replaceAll failure in a BackupError with its cause and leaves data untouched', async () => {
+    const db = await seededDb()
+    const before = await snapshot(db)
+    const json = await exportData(db)
+    const boom = new Error('boom')
+    const failing = {
+      ...db,
+      replaceAll: async () => {
+        throw boom
+      },
+    }
+    const error = await importData(failing, json).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(BackupError)
+    expect((error as BackupError).cause).toBe(boom)
+    expect(await snapshot(db)).toEqual(before)
   })
 })
