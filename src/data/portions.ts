@@ -1,13 +1,37 @@
 import type { AgeBandId, FoodCategory } from '../domain/types'
 
 /**
- * Fourchettes de grammes par repas et par catégorie, volontairement larges.
- * Repères officiels (sante.fr / Santé publique France, voir sources.ts) :
- *  - viande + poisson + oeuf : 10 g/jour la 1re année (2 c. à café ; 1/4 d'oeuf), 20 g/jour de 1 à 2 ans,
- *    30 g/jour de 2 à 3 ans ; un oeuf pèse environ 50 g ;
+ * Plafond JOURNALIER de protéines animales, viande + poisson + oeuf cumulés, en grammes par jour.
+ * Les repères officiels sont des chiffres par jour (sante.fr, voir sources.ts) :
+ *  - première année : 10 g/jour (2 c. à café de viande ou poisson, ou 1/4 d'oeuf) ;
+ *  - 12 à 23 mois : 20 g/jour (4 c. à café) ;
+ *  - 24 à 36 mois : 30 g/jour (extrait de résultat de recherche sante.fr, page non lue directement).
+ * Le planificateur (Task 4) doit faire respecter ce plafond sur la somme des deux repas du jour.
+ */
+export const PROTEIN_DAILY_CAP_G: Record<AgeBandId, number> = {
+  '6-8': 10,
+  '9-12': 10, // à confirmer : sante.fr dit 10 g/jour la 1re année, une fiche SPF cite 20-30 g vers 9-12 mois ; on garde le plus prudent
+  '12-24': 20,
+  '24-36': 30, // à confirmer
+}
+
+/**
+ * Fourchettes de grammes PAR REPAS (une portion de la catégorie dans un plat), volontairement larges.
+ *
+ * Il y a deux plats par jour (midi et soir). Pour viande, poisson et oeuf, les chiffres officiels sont
+ * journaliers (PROTEIN_DAILY_CAP_G) ; le maximum par repas est donc la moitié du plafond journalier, de
+ * sorte que deux repas au maximum ne dépassent jamais le plafond. Les minimums sont prudents (à confirmer),
+ * toujours inférieurs au maximum.
+ * L'oeuf partage le même budget que la viande et le poisson : le planificateur doit cumuler les trois
+ * (un quart d'oeuf, environ 12 g, dépasse le maximum par repas de 6-8 mois : à arbitrer avec le pédiatre).
+ *
+ * Autres catégories :
  *  - légumes : 100 à 150 g et fruits : 100 g chez certains bébés, sinon quelques cuillères au début ;
  *  - féculents : 1/3 à 1/2 de l'assiette à chaque repas de 12 à 23 mois (assiette d'environ 200-240 g) ;
- *  - matières grasses : 1 c. à café d'huile crue à 6 mois, 2 c. à café par repas de 12 à 23 mois.
+ *  - matières grasses : 1 c. à café d'huile crue à 6 mois, 2 c. à café par repas de 12 à 23 mois ;
+ *  - laitier : le repère officiel est journalier (500 à 800 ml de lait et équivalents à 12-23 mois, un yaourt
+ *    ou 15 g de gruyère valent environ 100 à 120 ml de lait). Les valeurs ici sont des PORTIONS d'un produit
+ *    laitier (un yaourt, un peu de fromage), pas une répartition du chiffre journalier : ce sont des estimations.
  * Toute valeur qui ne vient pas directement de ces repères est marquée `// à confirmer`.
  * Table provisional: true (voir DATA_STATUS).
  */
@@ -19,9 +43,9 @@ export const PORTION_RANGES: Record<
     legume: { minG: 30, maxG: 150 }, // 150 g : haut des repères officiels ; bas : quelques cuillères
     fruit: { minG: 30, maxG: 100 }, // 100 g : repère officiel
     feculent: { minG: 20, maxG: 80 }, // à confirmer
-    viande: { minG: 5, maxG: 10 }, // 10 g/jour max (2 c. à café)
-    poisson: { minG: 5, maxG: 10 }, // 10 g/jour max, comptée avec la viande
-    oeuf: { minG: 10, maxG: 13 }, // 1/4 d'oeuf (~50 g)
+    viande: { minG: 2, maxG: 5 }, // moitié de 10 g/jour
+    poisson: { minG: 2, maxG: 5 }, // moitié de 10 g/jour, comptée avec la viande
+    oeuf: { minG: 2, maxG: 5 }, // moitié de 10 g/jour, même budget que viande et poisson
     legumineuse: { minG: 10, maxG: 40 }, // à confirmer
     laitier: { minG: 30, maxG: 125 }, // à confirmer
     'matiere-grasse': { minG: 2, maxG: 5 }, // 1 c. à café
@@ -30,9 +54,9 @@ export const PORTION_RANGES: Record<
     legume: { minG: 50, maxG: 150 },
     fruit: { minG: 50, maxG: 100 },
     feculent: { minG: 30, maxG: 100 }, // à confirmer
-    viande: { minG: 5, maxG: 30 }, // sources divergentes (10 g/jour vs 20-30 g) : fourchette large, à confirmer
-    poisson: { minG: 5, maxG: 30 }, // à confirmer
-    oeuf: { minG: 10, maxG: 25 }, // 1/4 à 1/2 d'oeuf, à confirmer
+    viande: { minG: 2, maxG: 5 }, // moitié de 10 g/jour (valeur prudente, sources divergentes), à confirmer
+    poisson: { minG: 2, maxG: 5 }, // à confirmer
+    oeuf: { minG: 2, maxG: 5 }, // à confirmer
     legumineuse: { minG: 15, maxG: 50 }, // à confirmer
     laitier: { minG: 60, maxG: 125 }, // à confirmer
     'matiere-grasse': { minG: 2, maxG: 10 }, // 1 à 2 c. à café
@@ -41,20 +65,20 @@ export const PORTION_RANGES: Record<
     legume: { minG: 60, maxG: 150 },
     fruit: { minG: 50, maxG: 100 },
     feculent: { minG: 60, maxG: 120 }, // 1/3 à 1/2 d'une assiette de 200-240 g, arrondi
-    viande: { minG: 10, maxG: 20 }, // 20 g/jour
-    poisson: { minG: 10, maxG: 20 }, // 20 g/jour
-    oeuf: { minG: 15, maxG: 25 }, // jusqu'à 1/2 oeuf par repas
+    viande: { minG: 5, maxG: 10 }, // moitié de 20 g/jour
+    poisson: { minG: 5, maxG: 10 }, // moitié de 20 g/jour
+    oeuf: { minG: 5, maxG: 10 }, // moitié de 20 g/jour, même budget
     legumineuse: { minG: 20, maxG: 70 }, // à confirmer
-    laitier: { minG: 60, maxG: 125 }, // 500 à 800 ml/jour au total, à confirmer par repas
+    laitier: { minG: 60, maxG: 125 }, // à confirmer
     'matiere-grasse': { minG: 5, maxG: 10 }, // 2 c. à café d'huile par repas
   },
   '24-36': {
     legume: { minG: 80, maxG: 150 }, // 80 g : une portion de fruits et légumes
     fruit: { minG: 60, maxG: 120 }, // à confirmer
     feculent: { minG: 70, maxG: 150 }, // à confirmer
-    viande: { minG: 15, maxG: 30 }, // 30 g/jour de 2 à 3 ans
-    poisson: { minG: 15, maxG: 30 }, // 30 g/jour
-    oeuf: { minG: 20, maxG: 30 }, // à confirmer
+    viande: { minG: 5, maxG: 15 }, // moitié de 30 g/jour, à confirmer
+    poisson: { minG: 5, maxG: 15 }, // à confirmer
+    oeuf: { minG: 5, maxG: 15 }, // à confirmer
     legumineuse: { minG: 30, maxG: 80 }, // à confirmer
     laitier: { minG: 60, maxG: 150 }, // à confirmer
     'matiere-grasse': { minG: 5, maxG: 10 }, // à confirmer

@@ -13,9 +13,18 @@ export const SOURCES = {
     'https://www.mangerbouger.fr/site/content/show/2253/file/1011-Spf_fiches%20memo%20diversification.pdf',
 } as const
 
+/**
+ * - 'official' : chiffres tirés des pages Santé publique France / sante.fr citées dans `source`.
+ * - 'judgement' : choix culinaires ou valeurs prudentes de l'auteur ; `source` n'est alors que la page
+ *   officielle de contexte, elle ne contient pas la table elle-même.
+ * - 'plan' : valeurs fixées par le plan d'implémentation de l'application.
+ */
+export type TableBasis = 'official' | 'judgement' | 'plan'
+
 export interface TableStatus {
   source: string
   provisional: boolean
+  basis: TableBasis
 }
 
 export const DATA_STATUS: {
@@ -24,9 +33,14 @@ export const DATA_STATUS: {
 } = {
   provisional: true,
   tables: {
-    foods: { source: SOURCES.santeCommencerDiversification, provisional: true },
-    pairings: { source: SOURCES.santeDiversification6a12, provisional: true },
-    portions: { source: SOURCES.sante1a3ans, provisional: true },
-    ages: { source: SOURCES.santeDiversification6a12, provisional: true },
+    // Saisons, familles de saveurs, âges minimums : jugement ; exclusions alimentaires : sante.fr.
+    foods: { source: SOURCES.santeCommencerDiversification, provisional: true, basis: 'judgement' },
+    // Affinités culinaires, aucune source officielle.
+    pairings: { source: SOURCES.santeDiversification6a12, provisional: true, basis: 'judgement' },
+    // Plafonds protéines journaliers : sante.fr ; bornes par repas et autres catégories : mélange de repères
+    // officiels et de valeurs prudentes (voir portions.ts), donc classée en jugement.
+    portions: { source: SOURCES.sante1a3ans, provisional: true, basis: 'judgement' },
+    // Tranches et textures : fixées par le plan, à faire relire par le pédiatre.
+    ages: { source: SOURCES.santeDiversification6a12, provisional: true, basis: 'plan' },
   },
 }

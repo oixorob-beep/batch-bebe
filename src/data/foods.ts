@@ -8,7 +8,7 @@ import type { Aisle, Food, FoodCategory } from '../domain/types'
  *   l'année (conservation, import, produit non périssable).
  * - minAgeMonths : 6 par défaut (début de la diversification du programme de l'application). Seul le miel (12)
  *   vient d'une consigne explicite. Les autres âges supérieurs à 6 (petits morceaux durs, mollusques,
- *   crustacés, jambon...) sont des choix prudents à confirmer.
+ *   crustacés...) sont des choix prudents à confirmer.
  * - Exclus volontairement (sante.fr) : poissons à PCB ou méthylmercure (anguille, carpe, silure, espadon,
  *   requin...), charcuterie, abats, fromages au lait cru, huiles de tournesol/maïs/arachide crues,
  *   poivre et piment.
@@ -159,7 +159,6 @@ export const FOODS: Food[] = [
   food('veau', 'Veau', 'viande', 'all', 6, VP, 'Beef', 'viande-rouge'),
   food('agneau', 'Agneau', 'viande', 'all', 9, VP, 'Beef', 'viande-rouge'), // à confirmer
   food('porc', 'Filet de porc', 'viande', 'all', 9, VP, 'Beef', 'viande-rouge'), // à confirmer
-  food('jambon-blanc', 'Jambon blanc dégraissé, découenné', 'viande', 'all', 12, VP, 'Ham', 'viande-rouge'), // sante.fr : exception tolérée, à confirmer
 
   // Poissons et fruits de mer
   food('colin', 'Colin', 'poisson', 'all', 6, VP, 'Fish', 'poisson-maigre', { allergens: ['poisson'], frozenAvailable: true }),
@@ -193,8 +192,8 @@ export const FOODS: Food[] = [
   food('yaourt-nature', 'Yaourt nature', 'laitier', 'all', 6, CR, 'Milk', 'laitier', { allergens: ['lait'] }),
   food('fromage-blanc', 'Fromage blanc', 'laitier', 'all', 6, CR, 'Milk', 'laitier', { allergens: ['lait'] }),
   food('petit-suisse', 'Petit-suisse nature', 'laitier', 'all', 6, CR, 'Milk', 'laitier', { allergens: ['lait'] }),
-  food('gruyere', 'Gruyère râpé', 'laitier', 'all', 6, CR, 'Cheese', 'laitier', { allergens: ['lait'] }), // pasteurisé uniquement
-  food('emmental', 'Emmental râpé', 'laitier', 'all', 6, CR, 'Cheese', 'laitier', { allergens: ['lait'] }),
+  food('gruyere', 'Gruyère râpé pasteurisé', 'laitier', 'all', 6, CR, 'Cheese', 'laitier', { allergens: ['lait'] }),
+  food('emmental', 'Emmental râpé pasteurisé', 'laitier', 'all', 6, CR, 'Cheese', 'laitier', { allergens: ['lait'] }),
   food('mozzarella', 'Mozzarella pasteurisée', 'laitier', 'all', 9, CR, 'Cheese', 'laitier', { allergens: ['lait'] }), // à confirmer
   food('ricotta', 'Ricotta pasteurisée', 'laitier', 'all', 9, CR, 'Cheese', 'laitier', { allergens: ['lait'] }), // à confirmer
   food('lait-croissance', 'Lait de croissance', 'laitier', 'all', 6, EP, 'Milk', 'laitier', { allergens: ['lait'] }),

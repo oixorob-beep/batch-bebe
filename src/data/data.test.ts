@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { FOODS } from './foods'
 import { PAIRINGS } from './pairings'
-import { PORTION_RANGES } from './portions'
+import * as lucide from 'lucide-react'
+import { PORTION_RANGES, PROTEIN_DAILY_CAP_G } from './portions'
 import { DATA_STATUS } from './sources'
 import { AGE_BANDS } from '../domain/ages'
 import type { AgeBandId, Aisle } from '../domain/types'
@@ -15,8 +16,30 @@ describe('reference data', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('at least 100 foods', () => {
+  it('between 100 and 150 foods', () => {
     expect(FOODS.length).toBeGreaterThanOrEqual(100)
+    expect(FOODS.length).toBeLessThanOrEqual(150)
+  })
+
+  it('every food icon is an export of lucide-react', () => {
+    const exports = lucide as unknown as Record<string, unknown>
+    for (const f of FOODS) expect(exports[f.icon], `${f.id}: ${f.icon}`).toBeDefined()
+  })
+
+  it('every food flavorFamily has an entry in PAIRINGS.compatible', () => {
+    for (const f of FOODS) {
+      expect(Object.keys(PAIRINGS.compatible), `${f.id}: ${f.flavorFamily}`).toContain(f.flavorFamily)
+    }
+  })
+
+  it('no ham or charcuterie in the referential', () => {
+    expect(FOODS.find((f) => f.id === 'jambon-blanc')).toBeUndefined()
+  })
+
+  it('hard cheeses are named as pasteurised', () => {
+    for (const id of ['gruyere', 'emmental']) {
+      expect(FOODS.find((f) => f.id === id)?.name, id).toMatch(/pasteuris/i)
+    }
   })
 
   it("every food has a valid aisle and either 'all' or months 1-12", () => {
@@ -60,6 +83,16 @@ describe('reference data', () => {
     }
   })
 
+  it('per-meal protein maxima fit twice into the daily cap', () => {
+    for (const band of BANDS) {
+      expect(PROTEIN_DAILY_CAP_G[band], band).toBeGreaterThan(0)
+      for (const cat of ['viande', 'poisson', 'oeuf'] as const) {
+        const r = PORTION_RANGES[band][cat]
+        expect(r!.maxG * 2, `${band}/${cat}`).toBeLessThanOrEqual(PROTEIN_DAILY_CAP_G[band])
+      }
+    }
+  })
+
   it('pairings reference known flavour families', () => {
     const families = new Set(FOODS.map((f) => f.flavorFamily))
     for (const [k, v] of Object.entries(PAIRINGS.compatible)) {
@@ -84,7 +117,8 @@ describe('reference data', () => {
     for (const key of ['foods', 'pairings', 'portions', 'ages']) {
       const t = DATA_STATUS.tables[key]
       expect(t, key).toBeDefined()
-      expect(t.source.length, key).toBeGreaterThan(0)
+      expect(t.source, key).toMatch(/^https:\/\//)
+      expect(['official', 'judgement', 'plan'], key).toContain(t.basis)
       expect(t.provisional, key).toBe(true)
     }
   })

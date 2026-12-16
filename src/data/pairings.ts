@@ -35,6 +35,10 @@ export const PAIRINGS: {
     'fruit-exotique': ['fruit-doux', 'fruit-acide', 'fruit-noyau', 'laitier', 'epice-douce'],
     'fruit-melon': ['fruit-melon', 'fruit-rouge', 'fruit-noyau'],
     noix: ['fruit-doux', 'fruit-noyau', 'laitier'],
+    // Familles des aliments « hors plat » : entrées présentes pour que toute famille de FOODS ait une clé.
+    sucrant: ['laitier', 'fruit-doux', 'fruit-rouge', 'fruit-noyau', 'fruit-exotique', 'epice-douce', 'feculent-neutre'], // miel, dès 12 mois
+    condiment: ['legume-doux', 'volaille', 'viande-rouge', 'poisson-maigre', 'matiere-grasse'], // moutarde, dès 12 mois (à confirmer)
+    assaisonnement: [], // sel, sucre : jamais ajoutés (neverAdded)
   },
   forbidden: [
     // une seule protéine animale par plat
