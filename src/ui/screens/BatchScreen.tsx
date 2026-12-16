@@ -223,7 +223,9 @@ function StepCard({ step, foods, week }: { step: BatchStep; foods: Food[]; week:
                       <p className="text-base font-semibold text-encre">
                         {portionsText(group.meals)}
                         {group.storageCounts &&
-                          ` : ${group.storageCounts.frigo} au frigo, ${group.storageCounts.congelateur} au congélateur`}
+                          (step.op === 'congeler'
+                            ? ` : ${group.storageCounts.congelateur} au congélateur`
+                            : ` : ${group.storageCounts.frigo} au frigo, ${group.storageCounts.congelateur} au congélateur`)}
                       </p>
                       {group.items.length > 0 && (
                         <ul aria-label={`Quantités : ${group.title}`} className="flex flex-col">

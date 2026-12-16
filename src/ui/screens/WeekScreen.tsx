@@ -1,7 +1,7 @@
 import { cn } from 'cn'
 import { Bookmark, BookOpen, Check, Loader2, RefreshCw, Snowflake, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { makeBudget, makeGenerator, type GenerationBudget } from '../../ai/generate'
+import { budgetFor, makeGenerator, type GenerationBudget, type TrackedGenerator } from '../../ai/generate'
 import { Button } from '../../components/ui/button'
 import {
   Dialog,
@@ -24,6 +24,10 @@ import { useAppState, usePhotoUrl, useServices, type GenerationTarget } from '..
 import { RecipeThumb, TextureChip } from '../visuals'
 
 const BAND_IDS = Object.keys(AGE_BANDS) as AgeBandId[]
+
+/** Recettes à générer au plus : 12 repas, un plat et un fruit chacun (une semaine entière), ou le plat et le fruit d'un repas. */
+const WEEK_SLOTS = 24
+const MEAL_SLOTS = 2
 
 const isBandId = (value: string): value is AgeBandId => value in AGE_BANDS
 
@@ -192,6 +196,9 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
     generationError,
     runGeneration,
     setGenerationError,
+    generatedPool,
+    addToGeneratedPool,
+    clearGeneratedPool,
     saveWeek,
     updateSettings,
   } = useAppState()
@@ -239,9 +246,12 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
    * Lance une génération (semaine ou repas) : sans clé, rien n'est appelé ; en cas d'erreur, rien n'est
    * enregistré et la semaine affichée reste celle d'avant. Une seule génération à la fois dans toute
    * l'application (AppState.runGeneration) ; l'erreur est gardée dans AppState si l'écran est démonté.
-   * `onSaved` : nettoyage fait seulement une fois la nouvelle semaine enregistrée.
+   * `onSaved` : nettoyage fait seulement une fois la nouvelle semaine enregistrée. Le travail déjà validé n'est
+   * jamais perdu : le travail reçoit `track` pour déclarer ses générateurs ; si la composition ou l'enregistrement
+   * échoue, les recettes valides qu'ils ont produites rejoignent le réservoir de l'application (réutilisé par la
+   * tentative suivante) ; une semaine enregistrée vide ce réservoir.
    */
-  async function generate(target: Busy, job: () => Promise<Week>, onSaved?: () => void) {
+  async function generate(target: Busy, job: (track: (g: TrackedGenerator) => void) => Promise<Week>, onSaved?: () => void) {
     if (generating || dbError) return
     setError(null)
     if (!settings.apiKey) {
@@ -249,24 +259,35 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
       return
     }
     await runGeneration(async () => {
+      const generators: TrackedGenerator[] = []
+      const keepWork = () => addToGeneratedPool(generators.flatMap((g) => g.accepted()))
       let next: Week
       try {
-        next = await job()
+        next = await job((g) => generators.push(g))
       } catch (e) {
+        keepWork()
         setGenerationError(describeGenerationError(e))
         return
       }
       try {
         await saveWeek(next)
       } catch {
+        keepWork()
         setGenerationError(SAVE_WEEK_MESSAGE)
         return
       }
+      clearGeneratedPool()
       onSaved?.()
     }, target)
   }
 
-  async function context(forMonday: string, band: AgeBandId, budget: GenerationBudget, extraAvoid: string[] = []) {
+  async function context(
+    forMonday: string,
+    band: AgeBandId,
+    budget: GenerationBudget,
+    track: (g: TrackedGenerator) => void,
+    extraAvoid: string[] = [],
+  ) {
     const [library, history, recentTitles] = await Promise.all([
       db.recipes.all(),
       db.weeks.recentRecipeIds(forMonday, 4),
@@ -278,10 +299,12 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
       { band, month: seasonMonthOf(forMonday), foods, excludedAllergens },
       { budget },
     )
+    track(generator)
     return {
       mondayISO: forMonday,
       band,
-      library,
+      // Les recettes déjà validées par une tentative échouée repartent dans la bibliothèque (recontrôlées par le planificateur).
+      library: [...library, ...generatedPool],
       history,
       foods,
       generator,
@@ -294,17 +317,18 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
    * `differentFrom` : « Autre proposition » ne doit pas redonner la même semaine, donc les recettes de la
    * semaine affichée rejoignent l'historique (ids) et ses titres sont évités. Si la bibliothèque est trop
    * petite pour cela, on retente une seule fois sans cette exclusion avant de signaler l'erreur. Le budget
-   * d'appels IA est unique pour toute l'action, nouvelle tentative comprise.
+   * d'appels IA est unique pour toute l'action, nouvelle tentative comprise (96 appels pour 24 recettes à
+   * générer au plus), et la nouvelle tentative repart aussi des recettes valides de la première.
    */
   const composeFor = (band: AgeBandId, differentFrom?: Week | null) => {
     const replaced = planningWeek
     return generate(
       { kind: 'week' },
-      async () => {
-        const budget = makeBudget()
+      async (track) => {
+        const budget = budgetFor(WEEK_SLOTS)
         const monday = planningMonday(now())
         const currentTitles = differentFrom ? differentFrom.meals.flatMap((m) => [m.main.title, m.fruit.title]) : []
-        const input = await context(monday, band, budget, currentTitles)
+        const input = await context(monday, band, budget, track, currentTitles)
         const currentIds = differentFrom ? differentFrom.meals.flatMap((m) => [m.main.id, m.fruit.id]) : []
         if (currentIds.length === 0) return composeWeek(input)
         try {
@@ -312,7 +336,11 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
         } catch (e) {
           if (e instanceof WeekIncompleteError) {
             const without = new Set(currentTitles)
-            return composeWeek({ ...input, avoidTitles: input.avoidTitles.filter((t) => !without.has(t)) })
+            return composeWeek({
+              ...input,
+              library: [...input.library, ...input.generator.accepted()],
+              avoidTitles: input.avoidTitles.filter((t) => !without.has(t)),
+            })
           }
           throw e
         }
@@ -326,8 +354,8 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
 
   const replaceAt = (index: number) =>
     planningWeek &&
-    generate({ kind: 'meal', index }, async () => {
-      const input = await context(planningWeek.mondayISO, planningWeek.band, makeBudget())
+    generate({ kind: 'meal', index }, async (track) => {
+      const input = await context(planningWeek.mondayISO, planningWeek.band, budgetFor(MEAL_SLOTS), track)
       return replaceMeal(planningWeek, index, input)
     })
 

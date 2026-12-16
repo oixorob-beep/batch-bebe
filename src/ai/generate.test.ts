@@ -8,7 +8,9 @@ import {
   GenerationFailedError,
   RecipeDraft,
   buildRecipePrompt,
+  foodsForBand,
   generateRecipe,
+  budgetFor,
   makeBudget,
   makeGenerator,
   DEFAULT_GENERATION_BUDGET,
@@ -389,6 +391,16 @@ describe('generation budget', () => {
     expect(makeBudget()).toEqual({ remaining: 60 })
   })
 
+  it('budgetFor sizes the budget to the work: max(60, 4 x slots to generate), always a fresh object', () => {
+    expect(budgetFor(24)).toEqual({ remaining: 96 })
+    expect(budgetFor(2)).toEqual({ remaining: 60 })
+    expect(budgetFor(0)).toEqual({ remaining: 60 })
+    expect(budgetFor(15)).toEqual({ remaining: 60 })
+    expect(budgetFor(16)).toEqual({ remaining: 64 })
+    expect(budgetFor(100)).toEqual({ remaining: 400 })
+    expect(budgetFor(24)).not.toBe(budgetFor(24))
+  })
+
   it('composeWeek rejects with the fatal budget error after exactly `budget` calls', async () => {
     const { callTool, ai } = alwaysBad()
     const budget = makeBudget(7)
@@ -430,6 +442,55 @@ describe('generation budget', () => {
     const b = await gen(req({ slot: 'soir' })).catch((e: unknown) => e)
     expect(a).toBe(b)
     expect(callTool).not.toHaveBeenCalled()
+  })
+})
+
+describe('makeGenerator accepted()', () => {
+  it('records every recipe returned (validated), and neither the rejected drafts nor the failures', async () => {
+    const ai = fakeAi([badDraft(), goodDraft(), goodDraft({ title: 'Autre plat' })])
+    const gen = makeGenerator(ai, base)
+    expect(gen.accepted()).toEqual([])
+    const first = await gen(req()) // bad draft, then a valid one inside the same generateRecipe call
+    expect(gen.accepted()).toEqual([first])
+    const second = await gen(req())
+    expect(gen.accepted().map((r) => r.id)).toEqual([first.id, second.id])
+    // a hopeless request adds nothing
+    const hopeless = makeGenerator(fakeAi([badDraft()]), base)
+    await expect(hopeless(req())).rejects.toBeInstanceOf(GenerationFailedError)
+    expect(hopeless.accepted()).toEqual([])
+  })
+
+  it('keeps what was accepted when the budget runs out, and returns a copy', async () => {
+    const callTool = vi.fn().mockResolvedValue(goodDraft())
+    const budget = makeBudget(2)
+    const gen = makeGenerator({ callTool } as unknown as AiClient, base, { budget })
+    const a = await gen(req())
+    const b = await gen(req())
+    const err = await gen(req()).catch((e: unknown) => e)
+    expect((err as AiError).reason).toBe('budget')
+    const kept = gen.accepted()
+    expect(kept.map((r) => r.id)).toEqual([a.id, b.id])
+    kept.pop()
+    expect(gen.accepted()).toHaveLength(2)
+  })
+})
+
+describe('foods for the 24-36 band (pieces only)', () => {
+  const ctx2436: ValidationContext = { band: '24-36', month: 9, foods: FOODS, allowFrozen: false }
+  it('the generation prompt lists no round or dry food at 24-36, but keeps them at 12-24', () => {
+    const ids = listedIds(buildRecipePrompt(req({ band: '24-36', month: 9 }), ctx2436))
+    for (const id of ['raisin', 'myrtille', 'pois-chiche', 'datte', 'mais-doux', 'radis']) expect(ids, id).not.toContain(id)
+    for (const id of ['carotte', 'pomme', 'poulet']) expect(ids, id).toContain(id)
+    const younger = listedIds(buildRecipePrompt(req({ band: '12-24', month: 9 }), { ...ctx2436, band: '12-24' }))
+    expect(younger).toContain('raisin')
+    expect(younger).toContain('myrtille')
+  })
+
+  it('foodsForBand keeps rond/sec foods whenever the band allows lisse or ecrase', () => {
+    const ids = (band: ValidationContext['band']) => foodsForBand({ ...ctx2436, band }).map((f) => f.id)
+    expect(ids('24-36')).not.toContain('pois-chiche')
+    expect(ids('12-24')).toContain('pois-chiche')
+    expect(ids('9-12')).toContain('pois-chiche')
   })
 })
 

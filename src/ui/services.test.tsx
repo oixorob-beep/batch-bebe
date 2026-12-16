@@ -8,7 +8,9 @@ import { makeRecipe, makeWeek, uniqueDbName } from '../db/fixtures'
 import {
   AppStateProvider,
   createDefaultServices,
+  GENERATED_POOL_CAP,
   lazyDb,
+  mergeIntoPool,
   requestPersistentStorage,
   ServicesProvider,
   useAppState,
@@ -376,5 +378,91 @@ describe('requestPersistentStorage', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('generated recipe pool', () => {
+  const recipes = (n: number, from = 0) => Array.from({ length: n }, (_, i) => makeRecipe(`g${from + i}`))
+
+  it('mergeIntoPool de-duplicates by id (the first wins) and caps at 100, dropping the oldest', () => {
+    expect(GENERATED_POOL_CAP).toBe(100)
+    const first = makeRecipe('a', 'midi', { title: 'Premier' })
+    const merged = mergeIntoPool([first], [makeRecipe('a', 'midi', { title: 'Doublon' }), makeRecipe('b')])
+    expect(merged.map((r) => [r.id, r.title])).toEqual([['a', 'Premier'], ['b', 'Recette b']])
+    expect(mergeIntoPool([], [makeRecipe('x'), makeRecipe('x')])).toHaveLength(1)
+
+    const full = mergeIntoPool([], recipes(100))
+    expect(full).toHaveLength(100)
+    const over = mergeIntoPool(full, recipes(5, 100))
+    expect(over).toHaveLength(100)
+    expect(over[0].id).toBe('g5')
+    expect(over[99].id).toBe('g104')
+    expect(mergeIntoPool([], recipes(250))).toHaveLength(100)
+  })
+
+  function PoolProbe() {
+    const { generatedPool, addToGeneratedPool, clearGeneratedPool, updateSettings, reload, loading } = useAppState()
+    return (
+      <div>
+        <p data-testid="loading">{String(loading)}</p>
+        <p data-testid="pool">{generatedPool.map((r) => r.id).join(',') || 'empty'}</p>
+        <button onClick={() => addToGeneratedPool([makeRecipe('p1'), makeRecipe('p2'), makeRecipe('p1')])}>add</button>
+        <button onClick={() => clearGeneratedPool()}>clear</button>
+        <button onClick={() => void updateSettings({ band: '6-8' })}>band6</button>
+        <button onClick={() => void updateSettings({ band: '9-12' })}>band9</button>
+        <button onClick={() => void updateSettings({ excludedAllergens: ['poisson'] })}>allergen</button>
+        <button onClick={() => void updateSettings({ apiKey: 'sk-ant-x' })}>key</button>
+        <button onClick={() => void reload()}>reload</button>
+      </div>
+    )
+  }
+
+  async function mount() {
+    const services = await makeServices()
+    await services.db.settings.set({ band: '9-12' })
+    render(<PoolProbe />, { wrapper: wrapperFor(services) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    return services
+  }
+  const click = (name: string) => act(async () => screen.getByText(name).click())
+  const pool = () => screen.getByTestId('pool')
+
+  it('starts empty, collects without duplicates and clears on demand', async () => {
+    await mount()
+    expect(pool()).toHaveTextContent('empty')
+    await click('add')
+    expect(pool()).toHaveTextContent('p1,p2')
+    await click('clear')
+    expect(pool()).toHaveTextContent('empty')
+  })
+
+  it('is cleared when the age band changes, not when the band is unchanged or another setting changes', async () => {
+    const services = await mount()
+    await click('add')
+    await click('band9') // same band as stored
+    await click('key')
+    await waitFor(async () => expect((await services.db.settings.get()).apiKey).toBe('sk-ant-x'))
+    expect(pool()).toHaveTextContent('p1,p2')
+    await click('band6')
+    await waitFor(() => expect(pool()).toHaveTextContent('empty'))
+  })
+
+  it('is cleared when the excluded allergens change', async () => {
+    const services = await mount()
+    await click('add')
+    await click('allergen')
+    await waitFor(() => expect(pool()).toHaveTextContent('empty'))
+    await waitFor(async () => expect((await services.db.settings.get()).excludedAllergens).toEqual(['poisson']))
+    await click('add')
+    await click('allergen') // same list again: unchanged
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(pool()).toHaveTextContent('p1,p2')
+  })
+
+  it('is cleared by a reload (backup import)', async () => {
+    await mount()
+    await click('add')
+    await click('reload')
+    await waitFor(() => expect(pool()).toHaveTextContent('empty'))
   })
 })

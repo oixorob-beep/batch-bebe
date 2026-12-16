@@ -58,9 +58,9 @@ export function RecipeSheet({
             <p className="text-base text-texte-secondaire">Aucun ingrédient.</p>
           ) : (
             <ul className="flex flex-col">
-              {recipe.ingredients.map((ingredient) => (
+              {recipe.ingredients.map((ingredient, index) => (
                 <li
-                  key={ingredient.foodId}
+                  key={`${index}-${ingredient.foodId}`}
                   className="flex items-baseline justify-between gap-3 border-t border-bordure py-2 text-base first:border-t-0"
                 >
                   <span className="font-semibold text-encre">{nameOf(ingredient.foodId)}</span>

@@ -132,8 +132,8 @@ Les tables suivantes sont marquées `provisional: true` (état dans `DATA_STATUS
 ## Problèmes connus
 
 - Aucun test n'a été exécuté contre la **vraie API Claude** ni dans l'**environnement Cloudflare Workers** : le comportement réel (coût, durée de génération, limites de débit, réponses inattendues) est à observer aux points 2, 5 et 8.
-- **Pas de bouton « Annuler »** pendant une génération : seul un plafond de 60 appels à l'IA par action borne le coût.
-- La tranche **24-36 mois exclut les aliments ronds ou secs** (raisin, myrtille, datte...) : elle n'a qu'une texture, « morceaux », où ces aliments ne sont pas permis. C'est volontaire (côté prudent).
+- **Pas de bouton « Annuler »** pendant une génération : seul un plafond d'appels à l'IA par action borne le coût (`max(60, 4 × recettes à générer)` : 96 pour une semaine, 60 pour un repas). Si le plafond est atteint, rien n'est enregistré, mais les recettes valides déjà produites restent en mémoire pour la tentative suivante (perdues si l'application est fermée).
+- La tranche **24-36 mois exclut les aliments ronds ou secs** (raisin, myrtille, datte...) : elle n'a qu'une texture, « morceaux », où ces aliments ne sont pas permis. C'est volontaire (côté prudent) : ces aliments ne sont pas non plus proposés à l'IA pour cette tranche, ni à l'import.
 - Le maximum d'**œuf par repas** est **conservateur** à 6-12 mois (moitié du plafond journalier de 10 g) : un quart d'œuf (environ 12 g) le dépasse, donc peu de recettes à l'œuf à ces âges.
 - Le **miel** est traité comme du sucre ajouté : aucune recette au miel, même après 12 mois.
 - Supprimer une recette de la bibliothèque laisse sa photo éventuelle dans la base locale (elle n'apparaît plus nulle part).

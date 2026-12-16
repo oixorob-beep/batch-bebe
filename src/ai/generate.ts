@@ -103,12 +103,19 @@ const SLOT_TEXT: Record<GenerationRequest['slot'], string> = {
 
 /**
  * Aliments compatibles avec la tranche d'âge et les allergènes exclus du contexte (la saison n'est pas
- * considérée ; les aliments `neverAdded` sont conservés, à l'appelant de les écarter).
+ * considérée ; les aliments `neverAdded` sont conservés, à l'appelant de les écarter). Quand la tranche n'autorise
+ * ni « lisse » ni « écrasé » (24-36 mois : « morceaux » seulement), les aliments ronds ou secs sont écartés : ils
+ * ne peuvent jamais être acceptés en morceaux et feraient perdre des appels.
  */
 export const foodsForBand = (ctx: ValidationContext): Food[] => {
   const excluded = new Set(ctx.excludedAllergens ?? [])
+  const textures = AGE_BANDS[ctx.band].textures
+  const canMash = textures.includes('lisse') || textures.includes('ecrase')
   return ctx.foods.filter(
-    (food) => food.minAgeMonths <= AGE_BANDS[ctx.band].minMonths && !food.allergens.some((a) => excluded.has(a)),
+    (food) =>
+      food.minAgeMonths <= AGE_BANDS[ctx.band].minMonths &&
+      !food.allergens.some((a) => excluded.has(a)) &&
+      (canMash || (food.chokingRisk !== 'rond' && food.chokingRisk !== 'sec')),
   )
 }
 
@@ -308,8 +315,11 @@ export async function generateRecipe(
   throw new GenerationFailedError(violations, maxAttempts)
 }
 
-/** Nombre maximal d'appels à l'IA pour UNE action de l'utilisateur (composer, régénérer, remplacer un repas). */
+/** Nombre minimal d'appels à l'IA pour UNE action de l'utilisateur (composer, régénérer, remplacer un repas). */
 export const DEFAULT_GENERATION_BUDGET = 60
+
+/** Appels alloués par recette à générer au-delà du minimum (3 brouillons, plus la marge des essais du planificateur). */
+const CALLS_PER_SLOT = 4
 
 /** Budget partagé (mutable) : tous les générateurs d'une même action le décrémentent. */
 export interface GenerationBudget {
@@ -317,6 +327,13 @@ export interface GenerationBudget {
 }
 
 export const makeBudget = (calls = DEFAULT_GENERATION_BUDGET): GenerationBudget => ({ remaining: calls })
+
+/**
+ * Budget neuf dimensionné au travail : `max(60, 4 × recettes à générer)` appels (une semaine vide : 24 recettes,
+ * donc 96 appels ; remplacer un repas : 2 recettes, donc 60).
+ */
+export const budgetFor = (slotsToGenerate: number): GenerationBudget =>
+  makeBudget(Math.max(DEFAULT_GENERATION_BUDGET, CALLS_PER_SLOT * Math.max(0, Math.floor(slotsToGenerate))))
 
 /** Client qui décompte chaque appel réel (`callTool`) du budget ; épuisé, il lève une erreur fatale sans appeler l'IA. */
 function metered(ai: AiClient, budget: GenerationBudget): AiClient {
@@ -331,6 +348,12 @@ function metered(ai: AiClient, budget: GenerationBudget): AiClient {
   }
 }
 
+/** Générateur du planificateur, avec la liste des recettes qu'il a rendues (toutes ont passé `validateRecipe`). */
+export type TrackedGenerator = RecipeGenerator & {
+  /** Recettes valides rendues jusqu'ici, dans l'ordre (copie) : à conserver même si la composition échoue. */
+  accepted(): Recipe[]
+}
+
 /**
  * Générateur du planificateur. La première erreur fatale du client (pas de clé, hors connexion, clé refusée,
  * limite atteinte, budget d'appels épuisé) est mémorisée et relancée telle quelle à chaque appel suivant, sans
@@ -341,16 +364,20 @@ export function makeGenerator(
   ai: AiClient,
   base: Omit<ValidationContext, 'allowFrozen'>,
   options: { budget?: GenerationBudget } = {},
-): RecipeGenerator {
+): TrackedGenerator {
   const client = metered(ai, options.budget ?? makeBudget())
   let latched: AiError | null = null
-  return async (req) => {
+  const accepted: Recipe[] = []
+  const generator: RecipeGenerator = async (req) => {
     if (latched) throw latched
     try {
-      return await generateRecipe(client, req, { ...base, allowFrozen: req.allowFrozen })
+      const recipe = await generateRecipe(client, req, { ...base, allowFrozen: req.allowFrozen })
+      accepted.push(recipe)
+      return recipe
     } catch (error) {
       if (error instanceof AiError && error.fatal) latched ??= error
       throw error
     }
   }
+  return Object.assign(generator, { accepted: () => [...accepted] })
 }

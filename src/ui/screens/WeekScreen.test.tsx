@@ -11,7 +11,7 @@ import { composeWeek } from '../../domain/planner'
 import { defrostPlan } from '../../domain/storage'
 import { seasonalHighlights } from '../../domain/season'
 import type { Recipe, Slot, Texture, Week } from '../../domain/types'
-import { AppStateProvider, ServicesProvider, type Services } from '../services'
+import { AppStateProvider, ServicesProvider, useAppState, type Services } from '../services'
 import { WeekScreen } from './WeekScreen'
 
 beforeAll(() => {
@@ -123,6 +123,44 @@ function Host({ onStartSession }: { onStartSession: () => void }) {
   )
 }
 
+/** Expose la taille du réservoir de recettes générées (AppState) pour les tests. */
+function PoolProbe() {
+  const { generatedPool } = useAppState()
+  return <p data-testid="pool-size">{generatedPool.length}</p>
+}
+
+/**
+ * IA scriptée : renvoie une recette valide (tirée d'un modèle de la bibliothèque riche, titre unique) pour le
+ * créneau demandé dans l'invite, tant que `limit` n'est pas atteint ; ensuite `failure` est levée (hors connexion).
+ */
+function scriptedAi(limit: number, failure: Error = new AiError('offline', 'hors ligne')) {
+  const state = { limit, calls: 0, produced: 0 }
+  const templates = richLibrary('tpl')
+  const perSlot = new Map<string, number>()
+  const callTool = vi.fn(async (args: { user: string }) => {
+    state.calls += 1
+    if (state.calls > state.limit) throw failure
+    const slot = /mealSlot : « (\w+) »/.exec(args.user)![1] as Slot | 'fruit'
+    const n = perSlot.get(slot) ?? 0
+    perSlot.set(slot, n + 1)
+    const pool = templates.filter((r) => r.mealSlot === slot)
+    const t = pool[n % pool.length]
+    state.produced += 1
+    return {
+      title: `Génération ${state.produced}`,
+      mealSlot: slot,
+      minAgeMonths: t.minAgeMonths,
+      maxAgeMonths: t.maxAgeMonths,
+      ingredients: t.ingredients,
+      portions: t.portions,
+      textures: t.textures,
+      freezable: true,
+      steps: t.steps,
+    }
+  })
+  return { ai: { callTool: callTool as unknown as AiClient['callTool'] } as AiClient, state, callTool }
+}
+
 afterEach(() => {
   localStorage.clear()
 })
@@ -158,6 +196,7 @@ async function setup(opts: Options = {}) {
     <ServicesProvider services={services}>
       <AppStateProvider>
         <Host onStartSession={onStartSession} />
+        <PoolProbe />
       </AppStateProvider>
     </ServicesProvider>,
   )
@@ -507,7 +546,7 @@ describe('WeekScreen', () => {
   })
 
   it('shows the missing count and the (at most three) reasons of a WeekIncompleteError', async () => {
-    // Fruits come from the library, so only the 12 main dishes need the (failing) AI: 48 calls, inside the budget.
+    // Fruits come from the library, so only the 12 main dishes need the (failing) AI: 48 calls, well inside the 96-call budget of a whole week.
     const fruits = richLibrary('lib').filter((r) => r.mealSlot === 'fruit')
     const { user } = await setup({ library: fruits, ai: failing(new AiError('api', 'panne', { status: 500 })) })
     await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
@@ -954,29 +993,93 @@ describe('WeekScreen', () => {
   })
 
   describe('generation budget', () => {
-    it('stops a persistent outage after 60 AI calls with the French budget message, and saves nothing', async () => {
-      const ai = failing(new AiError('api', 'panne', { status: 500 }))
+    it('stops a hopeless generation after 96 AI calls (24 recipes to generate) with the French budget message, and saves nothing', async () => {
+      // Every draft is refused (unknown food): 2 planner attempts x 3 drafts per recipe exhaust the budget.
+      const ai: AiClient = {
+        callTool: vi.fn(async () => ({
+          title: 'Plat',
+          mealSlot: 'midi',
+          minAgeMonths: 6,
+          maxAgeMonths: 36,
+          ingredients: [{ foodId: 'inconnu', gramsPerPortion: 50 }],
+          portions: 4,
+          textures: { [BAND]: 'morceaux' },
+          freezable: true,
+          steps: [],
+        })) as unknown as AiClient['callTool'],
+      }
       const { db, user } = await setup({ ai })
       await user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
       expect(await screen.findByRole('alert')).toHaveTextContent(
         "Trop d'essais : la génération a été arrêtée pour limiter les coûts. Réessayez ou ajustez vos réglages.",
       )
-      expect((ai.callTool as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(60)
+      expect((ai.callTool as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(96)
       expect(await db.weeks.all()).toEqual([])
       expect(screen.getByRole('button', { name: 'Composer la semaine' })).toBeEnabled()
     })
 
     it('shares one budget between « Autre proposition » and its fallback retry', async () => {
       const week = makeWeek(MONDAY, 'prev')
-      const fruits = richLibrary('lib').filter((r) => r.mealSlot === 'fruit')
       const ai = failing(new AiError('api', 'panne', { status: 500 }))
-      const { db, user } = await setup({ settings: { band: '9-12' }, weeks: [week], library: fruits, ai })
+      const { db, user } = await setup({ settings: { band: '9-12' }, weeks: [week], ai })
       await screen.findByText('Recette prev-main-lundi-midi')
       await proposeAnother(user)
-      // Each pass needs 48 calls for the 12 main dishes; only 60 are allowed for the whole action.
+      // The empty library leaves 24 recipes to generate (96 calls in the first pass); the fallback retry gets no new budget.
       expect(await screen.findByRole('alert')).toHaveTextContent("Trop d'essais")
-      expect((ai.callTool as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(60)
+      expect((ai.callTool as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(96)
       expect(await savedWeek(db)).toEqual(week)
+    })
+  })
+
+  describe('validated work survives a failed composition', () => {
+    const compose = (user: User) => user.click(screen.getByRole('button', { name: 'Composer la semaine' }))
+    const poolSize = () => Number(screen.getByTestId('pool-size').textContent)
+
+    it('keeps the validated recipes of a failed attempt and reuses them: fewer calls the second time, pool emptied once saved', async () => {
+      const { ai, state, callTool } = scriptedAi(12)
+      const { db, user } = await setup({ ai })
+
+      await compose(user)
+      expect(await screen.findByRole('alert')).toHaveTextContent('Pas de connexion Internet')
+      expect(await db.weeks.all()).toEqual([])
+      expect(state.produced).toBe(12)
+      expect(poolSize()).toBe(12)
+
+      // Second attempt: the connection is back. A fresh composition would need 24 recipes.
+      state.limit = Number.POSITIVE_INFINITY
+      const before = callTool.mock.calls.length
+      await compose(user)
+      await waitFor(async () => expect((await savedWeek(db))?.meals).toHaveLength(12))
+      const secondCalls = callTool.mock.calls.length - before
+      expect(secondCalls).toBeGreaterThan(0)
+      expect(secondCalls).toBeLessThanOrEqual(12)
+      expect(poolSize()).toBe(0)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      // The pooled recipes were placed in the week and are still « generee » (so « Garder » works).
+      const saved = (await savedWeek(db))!
+      const generated = saved.meals.flatMap((m) => [m.main, m.fruit]).filter((r) => /^Génération \d+$/.test(r.title))
+      expect(generated.length).toBe(24)
+      expect(generated.every((r) => r.origin === 'generee')).toBe(true)
+      expect(new Set(generated.map((r) => r.title)).size).toBeGreaterThan(12)
+    })
+
+    it('the pool is emptied when the age band changes', async () => {
+      const { ai } = scriptedAi(8)
+      const { user } = await setup({ ai })
+      await compose(user)
+      await screen.findByRole('alert')
+      expect(poolSize()).toBe(8)
+
+      await user.click(screen.getByRole('combobox', { name: /^Tranche d'âge/ }))
+      await user.click(await screen.findByRole('option', { name: '9 à 12 mois' }))
+      await waitFor(() => expect(poolSize()).toBe(0))
+    })
+
+    it('a failed composition with nothing validated leaves the pool empty', async () => {
+      const { user } = await setup({ ai: failing(new AiError('offline', 'hors ligne')) })
+      await compose(user)
+      await screen.findByRole('alert')
+      expect(poolSize()).toBe(0)
     })
   })
 
@@ -1005,6 +1108,28 @@ describe('WeekScreen', () => {
       expect(steps[0]).toHaveTextContent('15 min')
       expect(steps[0]).toHaveTextContent('Cuire doucement.')
       expect(within(steps[0]).getByRole('img', { name: 'Casserole' })).toBeInTheDocument()
+    })
+
+    it('lists an ingredient that appears twice as two rows, without a duplicate-key warning', async () => {
+      const week = makeWeek(MONDAY, 'w')
+      const main = week.meals[0].main
+      week.meals[0] = {
+        ...week.meals[0],
+        main: { ...main, ingredients: [{ foodId: 'carotte', gramsPerPortion: 30 }, { foodId: 'carotte', gramsPerPortion: 20 }] },
+      }
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const { user } = await setup({ settings: { band: '9-12' }, weeks: [week] })
+        await user.click(await screen.findByRole('button', { name: `Voir la recette : ${main.title}` }))
+        const dialog = await screen.findByRole('dialog')
+        const rows = within(within(dialog).getByRole('region', { name: 'Ingrédients' })).getAllByRole('listitem')
+        expect(rows).toHaveLength(2)
+        expect(rows[0]).toHaveTextContent('30 g par portion')
+        expect(rows[1]).toHaveTextContent('20 g par portion')
+        expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key|unique "key"/)
+      } finally {
+        errors.mockRestore()
+      }
     })
 
     it('shows « Congélation : non » for a recipe that cannot be frozen', async () => {

@@ -543,6 +543,20 @@ describe('buildImportPrompt', () => {
     expect(prompt).toContain('courgette | Courgette |')
   })
 
+  it('omits round and dry foods at 24-36 months (pieces only), keeps them when a smooth texture is allowed', () => {
+    const lines = (band: ValidationContext['band']) =>
+      buildImportPrompt(raw, { ...ctx, band })
+        .split('\n')
+        .filter((l) => /^[a-z0-9-]+ \| /.test(l))
+        .map((l) => l.split(' | ')[0])
+    const old = lines('24-36')
+    for (const id of ['raisin', 'myrtille', 'pois-chiche', 'datte', 'mais-doux']) expect(old, id).not.toContain(id)
+    expect(old).toContain('carotte')
+    const younger = lines('12-24')
+    expect(younger).toContain('raisin')
+    expect(younger).toContain('pois-chiche')
+  })
+
   it('tells the model to cite closestFoodId in the steps for a substituted ingredient', () => {
     expect(buildImportPrompt(raw, ctx)).toMatch(/^(?=.*closestFoodId)(?=.*foodIds des étapes).*$/m)
   })

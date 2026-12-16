@@ -641,8 +641,9 @@ describe('BatchScreen: « Par plat »', () => {
     await next(user)
     await next(user)
     expect(screen.getByRole('heading', { level: 2, name: 'Congeler' })).toBeInTheDocument()
-    expect(within(dish('Soupe A')).getByText('1 portion : 0 au frigo, 1 au congélateur')).toBeInTheDocument()
-    expect(within(dish('Purée B')).getByText('8 portions : 0 au frigo, 8 au congélateur')).toBeInTheDocument()
+    expect(within(dish('Soupe A')).getByText('1 portion : 1 au congélateur')).toBeInTheDocument()
+    expect(within(dish('Purée B')).getByText('8 portions : 8 au congélateur')).toBeInTheDocument()
+    expect(screen.queryByText(/au frigo/)).not.toBeInTheDocument()
     expect(within(dish('Soupe A')).getByText('Étiqueter A.')).toBeInTheDocument()
   })
 

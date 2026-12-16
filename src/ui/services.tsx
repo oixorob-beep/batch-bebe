@@ -103,6 +103,24 @@ export function useServices(): Services {
 /** Ce que la génération en cours est en train de faire (pour l'indicateur de l'écran Semaine). */
 export type GenerationTarget = { kind: 'week' } | { kind: 'meal'; index: number }
 
+/** Nombre maximal de recettes générées conservées en mémoire entre deux tentatives de composition. */
+export const GENERATED_POOL_CAP = 100
+
+/** Ajoute des recettes au réservoir : sans doublon d'id (la première gagne), les plus anciennes écartées au-delà du plafond. */
+export function mergeIntoPool(pool: readonly Recipe[], added: readonly Recipe[], cap = GENERATED_POOL_CAP): Recipe[] {
+  const seen = new Set(pool.map((r) => r.id))
+  const merged = [...pool]
+  for (const recipe of added) {
+    if (seen.has(recipe.id)) continue
+    seen.add(recipe.id)
+    merged.push(recipe)
+  }
+  return merged.length > cap ? merged.slice(merged.length - cap) : merged
+}
+
+const sameAllergens = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean =>
+  [...new Set(a ?? [])].sort().join('|') === [...new Set(b ?? [])].sort().join('|')
+
 export interface AppState {
   /** Semaine à planifier (celle du prochain lundi), null tant qu'aucune n'est composée. Courses et Batch la lisent. */
   planningWeek: Week | null
@@ -126,6 +144,15 @@ export interface AppState {
    */
   runGeneration(job: () => Promise<void>, target?: GenerationTarget): Promise<boolean>
   setGenerationError(message: string | null): void
+  /**
+   * Recettes générées et validées lors de tentatives de composition qui ont échoué (budget, erreur fatale,
+   * semaine incomplète) : en mémoire seulement, jamais enregistrées, au plus 100, sans doublon d'id. Les
+   * compositions suivantes les ajoutent à la bibliothèque (le planificateur les recontrôle comme les autres).
+   * Vidées après l'enregistrement d'une semaine composée, et quand la tranche d'âge ou les allergènes exclus changent.
+   */
+  generatedPool: Recipe[]
+  addToGeneratedPool(recipes: Recipe[]): void
+  clearGeneratedPool(): void
   saveWeek(w: Week): Promise<void>
   updateSettings(patch: Partial<Settings>): Promise<void>
   /** Relit les réglages et les semaines (à planifier et en cours) dans la base (après un import de sauvegarde, par exemple). */
@@ -155,6 +182,22 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [generating, setGenerating] = useState(false)
   const [generationError, setGenerationError] = useState<string | null>(null)
   const generatingRef = useRef(false)
+  const [generatedPool, setGeneratedPool] = useState<Recipe[]>([])
+  const poolRef = useRef<Recipe[]>([])
+  const settingsRef = useRef<Settings>(DEFAULT_SETTINGS)
+  settingsRef.current = settings
+
+  const addToGeneratedPool = useCallback((recipes: Recipe[]) => {
+    if (recipes.length === 0) return
+    poolRef.current = mergeIntoPool(poolRef.current, recipes)
+    setGeneratedPool(poolRef.current)
+  }, [])
+
+  const clearGeneratedPool = useCallback(() => {
+    if (poolRef.current.length === 0) return
+    poolRef.current = []
+    setGeneratedPool([])
+  }, [])
   /** Lundis avec lesquels l'état a été chargé (pour détecter un changement de date). */
   const mondays = useRef<{ planning: string; eating: string | null } | null>(null)
 
@@ -198,7 +241,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     setPlanningWeek(loadedPlanning ?? null)
     setCurrentWeek(loadedCurrent ?? null)
     setDbError(null)
-  }, [loadAll])
+    // Les réglages ont pu changer (import de sauvegarde) : les recettes en attente ne sont plus fiables.
+    clearGeneratedPool()
+  }, [loadAll, clearGeneratedPool])
 
   // L'application revient au premier plan : si la date a changé (lundi atteint, dimanche...), on recharge.
   useEffect(() => {
@@ -229,9 +274,16 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const updateSettings = useCallback(
     async (patch: Partial<Settings>) => {
       await db.settings.set(patch)
+      const before = settingsRef.current
+      if (
+        (patch.band !== undefined && patch.band !== before.band) ||
+        (patch.excludedAllergens !== undefined && !sameAllergens(patch.excludedAllergens, before.excludedAllergens))
+      ) {
+        clearGeneratedPool()
+      }
       setSettings((current) => ({ ...current, ...patch }))
     },
-    [db],
+    [db, clearGeneratedPool],
   )
 
   const runGeneration = useCallback(async (job: () => Promise<void>, target: GenerationTarget = { kind: 'week' }) => {
@@ -264,6 +316,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       generationError,
       runGeneration,
       setGenerationError,
+      generatedPool,
+      addToGeneratedPool,
+      clearGeneratedPool,
       saveWeek,
       updateSettings,
       reload,
@@ -279,6 +334,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       generationTarget,
       generationError,
       runGeneration,
+      generatedPool,
+      addToGeneratedPool,
+      clearGeneratedPool,
       saveWeek,
       updateSettings,
       reload,
