@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Info,
+  Library,
   Link2,
   Loader2,
   Sparkles,
@@ -51,6 +52,8 @@ const isBandId = (value: string): value is AgeBandId => value in AGE_BANDS
 
 const SAVED = 'Enregistré'
 const SAVE_FAILED = "Impossible d'enregistrer ce réglage."
+const DELETE_FAILED = 'Impossible de supprimer la recette.'
+const LIBRARY_EMPTY = "Aucune recette gardée pour l'instant."
 const KEY_HELP = "La clé reste sur cet appareil et n'est jamais incluse dans la sauvegarde."
 const TOKEN_HELP = "Le jeton reste sur cet appareil et n'est jamais inclus dans la sauvegarde."
 /** Taille maximale d'un fichier de sauvegarde accepté (lu en mémoire). */
@@ -374,6 +377,47 @@ export function SettingsScreen() {
     }
   }
 
+  // --- Bibliothèque
+  const [library, setLibrary] = useState<Recipe[] | null>(null)
+  const [toDelete, setToDelete] = useState<Recipe | null>(null)
+  const [libraryStatus, setLibraryStatus] = useState('')
+  const [libraryError, setLibraryError] = useState<string | null>(null)
+  const deleting = useRef(false)
+  const deleteTrigger = useRef<HTMLElement | null>(null)
+
+  async function refreshLibrary() {
+    try {
+      const all = await db.recipes.all()
+      setLibrary([...all].sort((a, b) => a.title.localeCompare(b.title, 'fr')))
+    } catch {
+      setLibrary((current) => current ?? [])
+    }
+  }
+
+  useEffect(() => {
+    void refreshLibrary()
+    // Chargée une fois au démarrage de l'écran ; les ajouts, suppressions et imports la rafraîchissent.
+  }, [db])
+
+  async function confirmDelete() {
+    const recipe = toDelete
+    setToDelete(null)
+    if (!recipe || deleting.current) return
+    deleting.current = true
+    setLibraryStatus('')
+    setLibraryError(null)
+    try {
+      // Seule la bibliothèque est touchée : les semaines passées ou en cours gardent leurs recettes complètes.
+      await db.recipes.remove(recipe.id)
+      setLibrary((current) => (current ?? []).filter((r) => r.id !== recipe.id))
+      setLibraryStatus('Recette supprimée.')
+    } catch {
+      setLibraryError(DELETE_FAILED)
+    } finally {
+      deleting.current = false
+    }
+  }
+
   // --- Import d'une recette
   const [url, setUrl] = useState('')
   const [pasted, setPasted] = useState('')
@@ -476,6 +520,7 @@ export function SettingsScreen() {
         }
       }
       await db.recipes.put(recipe)
+      void refreshLibrary()
       setOutcome(null)
       setPasteOpen(false)
       setUrl('')
@@ -540,6 +585,7 @@ export function SettingsScreen() {
     backupBusy.current = true
     try {
       await importData(db, text)
+      void refreshLibrary()
       try {
         await reload()
       } catch {
@@ -829,6 +875,48 @@ export function SettingsScreen() {
         )}
       </Card>
 
+      <Card title="Bibliothèque" icon={Library}>
+        {library !== null && library.length === 0 && <p className="text-base text-texte-secondaire">{LIBRARY_EMPTY}</p>}
+        {library !== null && library.length > 0 && (
+          <ul aria-label="Recettes de la bibliothèque" className="flex flex-col">
+            {library.map((recipe) => (
+              <li
+                key={recipe.id}
+                className="flex items-center justify-between gap-3 border-t border-bordure py-2 first:border-t-0"
+              >
+                <div className="min-w-0">
+                  <p className="text-base leading-snug font-bold text-encre">{recipe.title}</p>
+                  <p className="text-sm text-texte-secondaire">{recipe.origin === 'importee' ? 'importée' : 'générée'}</p>
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Supprimer « ${recipe.title} »`}
+                  onClick={(e) => {
+                    deleteTrigger.current = e.currentTarget
+                    setLibraryStatus('')
+                    setLibraryError(null)
+                    setToDelete(recipe)
+                  }}
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-morceaux-texte hover:bg-morceaux-fond focus-visible:outline-2 focus-visible:outline-morceaux-texte"
+                >
+                  <Trash2 width={18} height={18} aria-hidden="true" />
+                  Supprimer
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <SaveStatus>{libraryStatus}</SaveStatus>
+        {libraryError && (
+          <div role="alert" className={ALERT}>
+            {libraryError}
+          </div>
+        )}
+        <p className={HINT}>
+          Supprimer une recette de la bibliothèque ne modifie pas les semaines déjà composées.
+        </p>
+      </Card>
+
       <Card title="Sauvegarde" icon={Archive}>
         <div className="flex flex-col gap-2 sm:flex-row">
           <Button
@@ -875,6 +963,32 @@ export function SettingsScreen() {
         <p className="text-sm text-encre">{DISCLAIMER}</p>
         <p className={HINT}>{dataStatusLine()}</p>
       </Card>
+
+      <Dialog open={toDelete !== null} onOpenChange={(open) => !open && setToDelete(null)}>
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            // Pas de DialogTrigger : le focus revient au bouton « Supprimer » de la ligne, s'il existe encore.
+            event.preventDefault()
+            if (deleteTrigger.current?.isConnected) deleteTrigger.current.focus()
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{`Supprimer « ${toDelete?.title ?? ''} » de la bibliothèque ?`}</DialogTitle>
+            <DialogDescription>
+              Cette recette ne sera plus proposée pour les prochaines semaines. Les semaines déjà composées ne changent
+              pas.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setToDelete(null)} className="rounded-full">
+              Annuler
+            </Button>
+            <Button variant="destructive" onClick={() => void confirmDelete()} className="rounded-full font-bold">
+              Supprimer
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={pendingBackup !== null} onOpenChange={(open) => !open && setPendingBackup(null)}>
         <DialogContent>

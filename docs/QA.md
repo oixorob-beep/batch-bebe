@@ -54,6 +54,8 @@ Suivre `relay/README.md` (compte Cloudflare gratuit, `npx wrangler deploy`, `npx
 - [ ] **4.2** Saisir la clé d'accès à l'IA (champ masqué, bouton pour l'afficher). Un message précise qu'elle reste sur l'appareil et n'est pas incluse dans la sauvegarde. Le modèle par défaut affiché est `claude-sonnet-5-5`.
 - [ ] **4.3** Saisir l'adresse du relais (`https://….workers.dev`) et le jeton du relais. Fermer complètement l'application, la rouvrir : les trois valeurs sont toujours là.
 - [ ] **4.4** La page Réglages indique que l'application est une aide et non un avis médical.
+- [ ] **4.5** Réglages, « Allergènes à exclure » : appuyer sur quelques allergènes (ils se colorent, « Enregistré » apparaît), fermer complètement l'application, la rouvrir : la sélection est conservée. Composer ensuite une semaine (point 5) : aucun repas ne contient l'allergène exclu. Une recette importée qui le contient est refusée avec le nom de l'allergène.
+- [ ] **4.6** Réglages, « Bibliothèque » : les recettes gardées ou importées sont listées (origine « générée » ou « importée ») ; « Supprimer » demande une confirmation et ne retire que la recette de la bibliothèque, pas des semaines déjà composées. Sans recette : « Aucune recette gardée pour l'instant. »
 
 ## 5. Générer une semaine avec une vraie clé
 
@@ -62,13 +64,19 @@ Prérequis : Internet, clé saisie.
 - [ ] **5.1** Onglet Semaine : appuyer sur « Composer la semaine ». Un état d'attente s'affiche, puis **12 repas** (lundi à samedi, midi et soir), chacun avec un plat et un fruit. Compter une à plusieurs minutes.
 - [ ] **5.2** Regarder, repas par repas, ce que propose l'IA :
   - les **textures** correspondent à l'âge (lisse, écrasé ou morceaux) et il y a au moins deux textures différentes dans la semaine quand l'âge le permet ;
-  - **aucun sel ni sucre ajouté**, pas de miel avant 12 mois, pas de noix entières ni de petits fruits ronds entiers aux âges à risque ;
+  - **aucun sel, sucre ni miel** (le miel compte comme sucre ajouté, à tout âge), et aucun mot comme « saler », « poivre » ou « entier » dans les titres et les notes ;
+  - **étouffement** : un fruit rond ou sec (raisin, myrtille, datte...) n'apparaît que mixé ou écrasé, jamais en morceaux ; un aliment dur à l'état cru (pomme, carotte...) servi en morceaux est cuit ; une texture « lisse » ou « écrasé » s'accompagne d'une étape de mixage ou d'écrasement ; à 24-36 mois (morceaux uniquement), aucun aliment rond ou sec ;
   - les **quantités** par portion sont plausibles pour l'âge (ni minuscules, ni excessives) ;
   - les légumes et fruits sont **de saison** pour le mois du lundi de la semaine (en hiver, un légume surgelé nature est signalé « surgelé » ; jamais de conserve) ;
   - **au plus 2 repas identiques** dans la semaine ; la viande, le poisson, l'œuf et les légumineuses sont variés.
 - [ ] **5.3** Remplacer un repas (bouton « Remplacer ») : le nouveau repas respecte les mêmes règles. « Garder » sur une recette générée l'ajoute à la bibliothèque.
 - [ ] **5.4** Sans clé (la retirer dans Réglages) ou sans connexion : le message est clair dans l'écran Semaine, aucune erreur brute, aucune semaine enregistrée ou modifiée.
-- [ ] **5.5** Changer de tranche d'âge : l'application propose de régénérer la semaine en cours ; « Garder la semaine actuelle » la laisse intacte.
+- [ ] **5.5** Changer de tranche d'âge : l'application propose de régénérer la semaine à planifier ; « Garder la semaine actuelle » la laisse intacte.
+- [ ] **5.6** « Autre proposition » demande d'abord une confirmation (« Remplacer cette semaine par une nouvelle proposition ? ») ; si des articles sont cochés dans Courses ou si la session de batch est commencée, un avertissement précise que cases cochées et avancement seront réinitialisés. « Garder cette semaine » ne change rien. La nouvelle semaine évite les titres des quatre dernières semaines et ceux de la semaine remplacée.
+- [ ] **5.7** Du lundi au samedi, l'écran Semaine s'ouvre sur « Cette semaine » (lecture seule : ni Remplacer, ni Garder, ni génération) avec le jour courant marqué « Aujourd'hui » ; « Semaine prochaine » permet de composer, remplacer et préparer. Le dimanche, l'écran s'ouvre sur « Semaine prochaine ». Rouvrir l'application après minuit (changement de date) met les deux vues à jour.
+- [ ] **5.8** Sur « Cette semaine », une carte « À sortir du congélateur aujourd'hui » liste les repas du lendemain stockés au congélateur (aucune carte quand rien n'est à sortir).
+- [ ] **5.9** « Voir la recette » sur un repas (et « Voir le fruit ») ouvre la fiche : titre, texture, congélation oui ou non, ingrédients en grammes par portion, étapes dans l'ordre avec durée et note ; « Fermer » ou la touche Échap la ferme.
+- [ ] **5.10** Lancer une génération puis changer d'onglet et revenir : l'indicateur d'attente est toujours là et les boutons de génération restent inactifs. Une panne persistante de l'IA (coupez le réseau après le début, ou utilisez une mauvaise clé) s'arrête avec un message clair ; en cas de très nombreux essais, le message « Trop d'essais : la génération a été arrêtée pour limiter les coûts. » apparaît et rien n'est enregistré.
 
 ## 6. Liste de courses
 
@@ -78,7 +86,7 @@ Prérequis : Internet, clé saisie.
 
 ## 7. Session de batchcooking
 
-- [ ] **7.1** Onglet Batch : le déroulé s'affiche pas à pas, avec une barre de progression par étape.
+- [ ] **7.1** Onglet Batch : le déroulé s'affiche pas à pas, avec une barre de progression par étape. Sous le texte de l'étape, « Total à préparer » donne les quantités de tous les plats et « Par plat » les détaille : titre du plat (il ouvre la fiche recette), nombre de portions, quantités et notes. Pour « Portionner » et « Congeler », chaque plat indique « X au frigo, Y au congélateur ».
 - [ ] **7.2** Pendant la session, l'**écran reste allumé** (laisser le téléphone sans y toucher plus longtemps que le délai de veille habituel). Si votre navigateur ne gère pas cette fonction, l'écran le dit.
 - [ ] **7.3** Avancer de quelques étapes, passer dans une autre application ou un autre onglet, puis revenir : **l'étape en cours est retrouvée** ; fermer puis rouvrir l'application la retrouve aussi.
 - [ ] **7.4** Les rappels de décongélation (la veille du repas) correspondent aux repas stockés au congélateur ; les repas des premiers jours (lundi, début de mardi) restent au frigo.
@@ -113,9 +121,10 @@ Prérequis : une semaine générée et l'application ouverte au moins une fois a
 
 Les tables suivantes sont marquées `provisional: true` (état dans `DATA_STATUS`, `src/data/sources.ts`) et **doivent être relues par le pédiatre** avant usage réel. Chaque table porte l'adresse de sa source (Santé publique France / PNNS) ; certains chiffres sont des repères prudents d'auteur, pas des valeurs lues sur ces pages.
 
-- [ ] `src/data/foods.ts` : aliments, saisons, âges minimum, allergènes, familles de goûts.
+- [ ] `src/data/foods.ts` : aliments, saisons, âges minimum, allergènes, familles de goûts, et les étiquettes **`chokingRisk`** (listes provisoires : `rond` = raisin, cerise, myrtille, mirabelle, maïs doux, pois chiche, haricots secs, grenade, radis ; `dur-cru` = pomme, poire, carotte, céleri branche, concombre, choux, fenouil ; `sec` = datte, pruneau, abricot sec, châtaigne). Le **miel** est traité comme du sucre ajouté (jamais ajouté, à tout âge) et l'**ail** et l'**échalote** comme des épices.
 - [ ] `src/data/pairings.ts` : associations d'aliments autorisées et interdites.
-- [ ] `src/data/portions.ts` : portions de référence par tranche d'âge (plafonds de protéines et bornes par repas).
+- [ ] `src/data/portions.ts` : portions de référence par tranche d'âge (plafonds de protéines et bornes par repas, cumulées **par catégorie** d'aliments), dont les fourchettes provisoires ajoutées pour **herbes et épices** (0,1 à 5 g) et **autres** aliments (1 à 15 g). Le maximum d'**œuf par repas** (moitié du plafond journalier) est prudent à 6-12 mois.
+- [ ] `src/domain/validate.ts` : règles de **texture et d'étouffement** (aliments ronds ou secs seulement mixés ou écrasés ; aliments durs crus cuits quand ils sont en morceaux ; texture lisse = étape « mixer », écrasé = « mixer » ou « écraser ») et liste de mots interdits dans les titres et notes (`TEXT`).
 - [ ] `src/domain/ages.ts` : tranches d'âge et textures autorisées.
 - [ ] `src/domain/storage.ts` : durées de conservation (48 h au frigo, heures de la session et des repas, rappel de décongélation la veille).
 - [ ] `src/domain/planner.ts` : répartition des protéines (au moins 3 catégories différentes aux repas du midi).
@@ -123,6 +132,11 @@ Les tables suivantes sont marquées `provisional: true` (état dans `DATA_STATUS
 ## Problèmes connus
 
 - Aucun test n'a été exécuté contre la **vraie API Claude** ni dans l'**environnement Cloudflare Workers** : le comportement réel (coût, durée de génération, limites de débit, réponses inattendues) est à observer aux points 2, 5 et 8.
+- **Pas de bouton « Annuler »** pendant une génération : seul un plafond de 60 appels à l'IA par action borne le coût.
+- La tranche **24-36 mois exclut les aliments ronds ou secs** (raisin, myrtille, datte...) : elle n'a qu'une texture, « morceaux », où ces aliments ne sont pas permis. C'est volontaire (côté prudent).
+- Le maximum d'**œuf par repas** est **conservateur** à 6-12 mois (moitié du plafond journalier de 10 g) : un quart d'œuf (environ 12 g) le dépasse, donc peu de recettes à l'œuf à ces âges.
+- Le **miel** est traité comme du sucre ajouté : aucune recette au miel, même après 12 mois.
+- Supprimer une recette de la bibliothèque laisse sa photo éventuelle dans la base locale (elle n'apparaît plus nulle part).
 - **Données provisoires** : voir le point 11. Les recettes générées respectent ces tables, pas un avis médical.
 - Les **vignettes en pictogrammes** ne concernent que les recettes générées ; une recette importée affiche sa photo quand elle a pu être récupérée, sinon pas de vignette.
 - **Premier chargement obligatoire en ligne** : sans cela, rien n'est disponible hors connexion. Après une mise à jour de l'application, la nouvelle version n'apparaît qu'à la **réouverture complète** suivante (fermeture de tous les onglets ou de la fenêtre, puis ouverture) : c'est voulu, pour qu'une mise à jour ne vienne jamais perturber une session de cuisine en cours. Aucun message ne l'annonce.

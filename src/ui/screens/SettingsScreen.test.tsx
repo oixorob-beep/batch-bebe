@@ -202,6 +202,88 @@ describe('SettingsScreen: tranche d\'âge', () => {
   })
 })
 
+// --- Bibliothèque ------------------------------------------------------------------------------
+
+describe('SettingsScreen: bibliothèque', () => {
+  const lib = () => within(section('Bibliothèque'))
+  const seed = async (db: Services['db']) => {
+    await db.recipes.put(makeRecipe('r-gen', 'midi', { title: 'Soupe de courge', origin: 'generee' }))
+    await db.recipes.put(makeRecipe('r-imp', 'midi', { title: 'Purée maison', origin: 'importee' }))
+  }
+
+  it('shows an empty state when nothing has been kept', async () => {
+    await setup()
+    expect(await lib().findByText("Aucune recette gardée pour l'instant.")).toBeInTheDocument()
+    expect(lib().queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('lists the saved recipes with their origin and a delete button of at least 44 px', async () => {
+    await setup({ seed })
+    const list = await lib().findByRole('list', { name: 'Recettes de la bibliothèque' })
+    const items = within(list).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('Purée maison')
+    expect(items[0]).toHaveTextContent('importée')
+    expect(items[1]).toHaveTextContent('Soupe de courge')
+    expect(items[1]).toHaveTextContent('générée')
+    for (const button of lib().getAllByRole('button', { name: /^Supprimer/ })) expect(button).toHaveClass('min-h-11')
+    expect(lib().queryByText("Aucune recette gardée pour l'instant.")).not.toBeInTheDocument()
+  })
+
+  it('asks for confirmation and deletes nothing before it is given', async () => {
+    const { db, user } = await setup({ seed })
+    await user.click(await lib().findByRole('button', { name: 'Supprimer « Soupe de courge »' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Supprimer « Soupe de courge » de la bibliothèque ?')).toBeInTheDocument()
+    expect((await db.recipes.all()).map((r) => r.id).sort()).toEqual(['r-gen', 'r-imp'])
+
+    await user.click(within(dialog).getByRole('button', { name: 'Annuler' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect((await db.recipes.all()).map((r) => r.id).sort()).toEqual(['r-gen', 'r-imp'])
+    expect(lib().getByText('Soupe de courge')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Supprimer « Soupe de courge »' })).toHaveFocus()
+  })
+
+  it('deletes the recipe once confirmed and leaves the weeks untouched', async () => {
+    const week = makeWeek('2026-12-14', 'w')
+    week.meals[0] = { ...week.meals[0], main: makeRecipe('r-gen', 'midi', { title: 'Soupe de courge' }) }
+    const { db, user } = await setup({
+      seed: async (d) => {
+        await seed(d)
+        await d.weeks.put(week)
+      },
+    })
+    await user.click(await lib().findByRole('button', { name: 'Supprimer « Soupe de courge »' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Supprimer' }))
+
+    await waitFor(async () => expect((await db.recipes.all()).map((r) => r.id)).toEqual(['r-imp']))
+    expect(lib().queryByText('Soupe de courge')).not.toBeInTheDocument()
+    expect(lib().getByRole('status')).toHaveTextContent('Recette supprimée.')
+    expect(await db.weeks.get('2026-12-14')).toEqual(week) // the week keeps its full recipe
+  })
+
+  it('shows an error and keeps the recipe when the deletion fails', async () => {
+    const { db, user } = await setup({ seed })
+    vi.spyOn(db.recipes, 'remove').mockRejectedValueOnce(new Error('quota'))
+    await user.click(await lib().findByRole('button', { name: 'Supprimer « Purée maison »' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Supprimer' }))
+    expect(await lib().findByRole('alert')).toHaveTextContent('Impossible de supprimer la recette.')
+    expect(lib().getByText('Purée maison')).toBeInTheDocument()
+    expect(await db.recipes.all()).toHaveLength(2)
+  })
+
+  it('shows a recipe saved by the import without reloading the screen', async () => {
+    const { user } = await setup({ settings: { band: '9-12', apiKey: API_KEY, relayUrl: RELAY, relayToken: TOKEN } })
+    expect(await lib().findByText("Aucune recette gardée pour l'instant.")).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Adresse de la recette'), PAGE_URL)
+    await user.click(within(section('Importer une recette')).getByRole('button', { name: 'Importer' }))
+    await user.click(await within(section('Importer une recette')).findByRole('button', { name: 'Enregistrer dans la bibliothèque' }))
+    expect(await lib().findByText('Purée de carottes et pommes de terre')).toBeInTheDocument()
+    expect(lib().getByText('importée')).toBeInTheDocument()
+  })
+})
+
 // --- Allergènes à exclure ----------------------------------------------------------------------
 
 describe('SettingsScreen: allergènes à exclure', () => {

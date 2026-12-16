@@ -4,7 +4,9 @@ Application web personnelle (installable sur téléphone, PWA), en français, qu
 
 - **12 repas de saison** par semaine (lundi à samedi, midi et soir), chacun avec un plat et un fruit, adaptés à la tranche d'âge de bébé (`6-8`, `9-12`, `12-24`, `24-36` mois) ;
 - la **liste de courses** de la semaine, rangée par rayon ;
-- le **déroulé d'une seule grosse session de batchcooking le dimanche**, pas à pas, avec les rappels de décongélation.
+- le **déroulé d'une seule grosse session de batchcooking le dimanche**, pas à pas, avec les rappels de décongélation ; chaque étape détaille, **plat par plat**, les quantités, le nombre de portions (frigo / congélateur) et les notes.
+
+L'écran Semaine propose deux vues : **« Cette semaine »** (celle que l'on mange, du lundi au samedi : lecture seule, le jour courant mis en avant et la carte « À sortir du congélateur aujourd'hui ») et **« Semaine prochaine »** (celle que l'on compose, remplace et prépare). Chaque repas ouvre une **fiche recette** (ingrédients, étapes dans l'ordre). Réglages permet d'**exclure des allergènes**, de gérer la **bibliothèque** de recettes gardées ou importées, d'importer une recette par adresse et de sauvegarder les données.
 
 Un seul utilisateur, unités métriques, saisons de France métropolitaine. Les données restent sur l'appareil (IndexedDB) ; aucune base de données ni serveur applicatif.
 
@@ -43,6 +45,9 @@ La base locale et la sauvegarde (export/import JSON) sont dans `src/db/`. La cl�
 - **Pas d'avis médical** : l'application ne remplace ni le pédiatre ni les recommandations officielles.
 - **Générer et importer exigent Internet** ; lire une semaine déjà générée, ses courses et son déroulé fonctionne hors connexion après un premier chargement.
 - **Aucun test contre la vraie API Claude ni contre l'environnement Cloudflare Workers** n'a été exécuté : les tests utilisent des simulations.
+- **Règles de sécurité appliquées par le code** (`validateRecipe`) : aucun sel, sucre ni **miel** (compté comme sucre ajouté, à tout âge) ; quantités cumulées **par catégorie d'aliments** ; aliments **ronds ou secs** (raisin, myrtille, datte...) seulement mixés ou écrasés, aliments **durs à l'état cru** (pomme, carotte...) cuits quand ils sont servis en morceaux ; une texture « lisse » ou « écrasé » exige l'étape qui la produit ; les titres et notes ne contiennent ni sel, sucre, miel, poivre, piment, « entier » ni noix. En conséquence, la tranche 24-36 mois (textures « morceaux » seulement) **exclut** les aliments ronds ou secs.
+- **Coût de génération borné** : au plus 60 appels à l'IA par action (composer, régénérer, remplacer un repas) ; au-delà, la génération s'arrête avec un message. Il n'y a pas de bouton « Annuler ».
+- Le maximum d'**œuf par repas** (moitié du plafond journalier de protéines animales) est **prudent** aux tranches 6-8 et 9-12 mois : un quart d'œuf peut le dépasser, donc peu de recettes à l'œuf à ces âges.
 
 ## Où trouver quoi
 
