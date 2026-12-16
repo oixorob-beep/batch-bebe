@@ -10,8 +10,9 @@ const SAUGE = [0x3f, 0x7a, 0x55]
 const CREME = [0xfb, 0xf6, 0xee]
 const ABRICOT = [0xf4, 0xb2, 0x6b]
 
-// Géométrie en coordonnées relatives (0..1). Tout le motif tient dans un disque de rayon 0.32
-// autour du centre : c'est la « zone de sécurité » des icônes maskable (80 % centraux).
+// Géométrie en coordonnées relatives (0..1). Tout le motif tient dans un disque de rayon ~0.35 autour du
+// centre (le point le plus éloigné est le coin du pied du bol, à ~0.34). La « zone de sécurité » des icônes
+// maskable est le disque de rayon 0.4 (diamètre = 80 % de l'icône) : le motif y tient avec une petite marge.
 const BOL = { cx: 0.5, cy: 0.5, r: 0.27 }
 const PIED = { x0: 0.38, x1: 0.62, y0: 0.75, y1: 0.82, r: 0.025 }
 const PASTILLE = { cx: 0.5, cy: 0.27, r: 0.065 }

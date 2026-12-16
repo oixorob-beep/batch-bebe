@@ -10,6 +10,7 @@ const manifest = pwaOptions.manifest as {
   short_name: string
   description: string
   lang: string
+  id: string
   theme_color: string
   background_color: string
   display: string
@@ -75,6 +76,7 @@ describe('manifeste de la PWA', () => {
     expect(manifest.orientation).toBe('portrait')
     expect(manifest.start_url).toBe('./')
     expect(manifest.scope).toBe('./')
+    expect(manifest.id).toBe('./')
   })
 
   it('déclare des icônes 192 et 512 plus une icône maskable 512', () => {
@@ -131,8 +133,20 @@ describe('options Workbox', () => {
     expect(workbox.runtimeCaching!.every((r) => r.handler === 'NetworkOnly')).toBe(true)
   })
 
-  it('met à jour le service worker automatiquement', () => {
-    expect(pwaOptions.registerType).toBe('autoUpdate')
+  it('ne remplace jamais le service worker en pleine session : la nouvelle version attend la réouverture', () => {
+    expect(pwaOptions.registerType).toBe('prompt')
+    expect(workbox.skipWaiting).toBe(false)
+    expect(workbox.clientsClaim).toBe(false)
+  })
+
+  it('ne précache que les polices latin et latin-ext de Nunito', () => {
+    const ignores = workbox.globIgnores ?? []
+    expect(ignores).toHaveLength(1)
+    expect(ignores[0]).toContain('nunito-')
+    for (const subset of ['cyrillic', 'cyrillic-ext', 'greek', 'vietnamese']) {
+      expect(ignores[0]).toContain(subset)
+    }
+    expect(ignores[0]).not.toMatch(/latin/)
   })
 })
 

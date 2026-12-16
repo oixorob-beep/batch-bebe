@@ -45,6 +45,8 @@ Suivre `relay/README.md` (compte Cloudflare gratuit, `npx wrangler deploy`, `npx
 - [ ] **3.2** Android : menu du navigateur, « Installer l'application » ou « Ajouter à l'écran d'accueil ». iPhone : bouton Partager, « Sur l'écran d'accueil ».
 - [ ] **3.3** Une icône verte avec un bol crème et une pastille abricot apparaît, nommée « Batch bébé ». Sur Android, l'icône reste lisible une fois découpée en rond ou en carré arrondi (icône « maskable »).
 - [ ] **3.4** L'ouvrir depuis l'écran d'accueil : l'application s'affiche en plein écran, sans barre d'adresse, en portrait, avec la barre d'état verte.
+- [ ] **3.5** Ouvrir l'application depuis un **sous-dossier** (style GitHub Pages, `https://<compte>.github.io/<dépôt>/`), service worker actif : après le premier chargement, passer en mode avion et la rouvrir depuis l'écran d'accueil ; actualiser la page : elle s'affiche (pas de page blanche, pas d'erreur 404), polices et icônes comprises.
+- [ ] **3.6** Cycle de mise à jour : modifier visiblement l'application (un texte, par exemple), la reconstruire et la remettre en ligne ; sur le téléphone, **fermer complètement** l'application (la retirer des applications récentes) puis la rouvrir : la nouvelle version apparaît, sans réinstaller. Tant que l'application n'a pas été fermée, l'ancienne version reste affichée, sans rechargement soudain en pleine session.
 
 ## 4. Réglages : clé d'accès à l'IA et relais
 
@@ -123,7 +125,8 @@ Les tables suivantes sont marquées `provisional: true` (état dans `DATA_STATUS
 - Aucun test n'a été exécuté contre la **vraie API Claude** ni dans l'**environnement Cloudflare Workers** : le comportement réel (coût, durée de génération, limites de débit, réponses inattendues) est à observer aux points 2, 5 et 8.
 - **Données provisoires** : voir le point 11. Les recettes générées respectent ces tables, pas un avis médical.
 - Les **vignettes en pictogrammes** ne concernent que les recettes générées ; une recette importée affiche sa photo quand elle a pu être récupérée, sinon pas de vignette.
-- **Premier chargement obligatoire en ligne** : sans cela, rien n'est disponible hors connexion. Après une mise à jour de l'application, la nouvelle version peut n'apparaître qu'à la réouverture suivante.
+- **Premier chargement obligatoire en ligne** : sans cela, rien n'est disponible hors connexion. Après une mise à jour de l'application, la nouvelle version n'apparaît qu'à la **réouverture complète** suivante (fermeture de tous les onglets ou de la fenêtre, puis ouverture) : c'est voulu, pour qu'une mise à jour ne vienne jamais perturber une session de cuisine en cours. Aucun message ne l'annonce.
+- L'application est **verrouillée en portrait** (`orientation: portrait` du manifeste) : sur tablette, elle ne pivote pas en paysage une fois installée.
 - L'**écran allumé pendant la session** dépend du navigateur ; sans cette fonction, l'écran s'éteint (un message le signale).
 - Aucune **politique de sécurité de contenu** (CSP) n'est posée : à vérifier dans un vrai navigateur avant la mise en ligne.
 - Le fichier JavaScript de l'application dépasse 500 ko (avertissement du build) : sans conséquence fonctionnelle, mais le premier chargement est un peu plus long sur une connexion lente.
