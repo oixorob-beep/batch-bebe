@@ -100,4 +100,15 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'Vos 12 repas' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Semaine' })).toHaveAttribute('aria-current', 'page')
   })
+
+  it('shows the Réglages screen on the Réglages tab', async () => {
+    const user = userEvent.setup()
+    render(<App services={await fakeServices()} />)
+
+    await user.click(screen.getByRole('button', { name: 'Réglages' }))
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Réglages' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Réglages' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('region', { name: 'À propos' })).toBeInTheDocument()
+  })
 })

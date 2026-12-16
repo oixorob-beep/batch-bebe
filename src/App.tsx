@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from 'cn'
 import { BatchScreen } from './ui/screens/BatchScreen'
+import { SettingsScreen } from './ui/screens/SettingsScreen'
 import { ShoppingScreen } from './ui/screens/ShoppingScreen'
 import { WeekScreen } from './ui/screens/WeekScreen'
 import { AppStateProvider, createDefaultServices, ServicesProvider, type Services } from './ui/services'
@@ -11,7 +12,7 @@ const TABS: { id: TabId; label: string; screen: (go: (tab: TabId) => void) => Re
   { id: 'semaine', label: 'Semaine', screen: (go) => <WeekScreen onStartSession={() => go('batch')} /> },
   { id: 'courses', label: 'Courses', screen: (go) => <ShoppingScreen onGoToWeek={() => go('semaine')} /> },
   { id: 'batch', label: 'Batch', screen: (go) => <BatchScreen onGoToWeek={() => go('semaine')} /> },
-  { id: 'reglages', label: 'Réglages', screen: () => <h1 className="text-2xl font-bold">Réglages</h1> },
+  { id: 'reglages', label: 'Réglages', screen: () => <SettingsScreen /> },
 ]
 
 /** `services` : doublures injectées par les tests ; en production, les vrais services. */

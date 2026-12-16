@@ -139,4 +139,30 @@ describe('AppStateProvider', () => {
     await waitFor(() => expect(screen.getByTestId('band')).toHaveTextContent('6-8'))
     expect((await services.db.settings.get()).band).toBe('6-8')
   })
+  it('reload re-reads the settings and the planning week from the db', async () => {
+    const services = await makeServices(new Date(2026, 11, 13, 10))
+    function ReloadProbe() {
+      const { week, settings, loading, reload } = useAppState()
+      return (
+        <div>
+          <p data-testid="loading">{String(loading)}</p>
+          <p data-testid="monday">{week?.mondayISO ?? 'none'}</p>
+          <p data-testid="band">{settings.band}</p>
+          <button onClick={() => void reload()}>reload</button>
+        </div>
+      )
+    }
+    render(<ReloadProbe />, { wrapper: wrapperFor(services) })
+    await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'))
+    expect(screen.getByTestId('monday')).toHaveTextContent('none')
+
+    // Écriture directe dans la base (comme le fait un import de sauvegarde) : l'état ne bouge pas avant reload().
+    await services.db.settings.set({ band: '24-36' })
+    await services.db.weeks.put(makeWeek('2026-12-14', 'w'))
+    expect(screen.getByTestId('band')).toHaveTextContent('9-12')
+
+    await act(async () => screen.getByText('reload').click())
+    await waitFor(() => expect(screen.getByTestId('band')).toHaveTextContent('24-36'))
+    expect(screen.getByTestId('monday')).toHaveTextContent('2026-12-14')
+  })
 })

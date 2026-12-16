@@ -85,6 +85,8 @@ export interface AppState {
   loading: boolean
   saveWeek(w: Week): Promise<void>
   updateSettings(patch: Partial<Settings>): Promise<void>
+  /** Relit les réglages et la semaine à planifier dans la base (après un import de sauvegarde, par exemple). */
+  reload(): Promise<void>
 }
 
 const AppStateContext = createContext<AppState | null>(null)
@@ -138,9 +140,18 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     [db],
   )
 
+  const reload = useCallback(async () => {
+    const [loadedSettings, loadedWeek] = await Promise.all([
+      db.settings.get(),
+      db.weeks.get(planningMonday(now())),
+    ])
+    setSettings(loadedSettings)
+    setWeek(loadedWeek ?? null)
+  }, [db, now])
+
   const value = useMemo<AppState>(
-    () => ({ week, settings, foods, loading, saveWeek, updateSettings }),
-    [week, settings, foods, loading, saveWeek, updateSettings],
+    () => ({ week, settings, foods, loading, saveWeek, updateSettings, reload }),
+    [week, settings, foods, loading, saveWeek, updateSettings, reload],
   )
   return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>
 }
