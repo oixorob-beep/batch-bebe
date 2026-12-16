@@ -91,9 +91,13 @@ const TINT_BY_CATEGORY: Record<FoodCategory, keyof typeof THUMB_TINTS> = {
   autre: 'autre',
 }
 
+/** Seules les URL objet et les images raster en data: sont affichées (jamais d'URL distante : pas de pistage). */
+const SAFE_PHOTO_URL = /^(blob:|data:image\/(png|jpe?g|webp|gif);)/
+
 /**
  * Vignette ronde d'une recette : la photo si elle existe (`photoUrl` est une URL objet ou data fournie par
- * l'application, jamais une URL venue d'une page), sinon au plus trois icônes d'ingrédients sur fond pastel.
+ * l'application, jamais une URL venue d'une page : toute autre URL est ignorée), sinon au plus trois icônes
+ * d'ingrédients sur fond pastel.
  */
 export function RecipeThumb({
   recipe,
@@ -107,7 +111,7 @@ export function RecipeThumb({
   photoUrl?: string
 }) {
   const box: CSSProperties = { width: size, height: size }
-  if (recipe.image?.kind === 'photo' && photoUrl) {
+  if (recipe.image?.kind === 'photo' && photoUrl && SAFE_PHOTO_URL.test(photoUrl)) {
     return (
       <img
         src={photoUrl}

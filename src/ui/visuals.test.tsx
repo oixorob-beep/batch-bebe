@@ -172,6 +172,32 @@ describe('RecipeThumb', () => {
     expect(screen.getByRole('img', { name: 'Purée du dimanche' })).toBeInTheDocument()
   })
 
+  it('rejects a photoUrl that is not a blob or a raster data URL and falls back to the icon disc', () => {
+    const r = recipe([{ foodId: 'carotte', gramsPerPortion: 50 }], { kind: 'photo', imageId: 'i1' })
+    for (const bad of [
+      'http://example.com/a.png',
+      'https://example.com/a.png',
+      'javascript:alert(1)',
+      'data:image/svg+xml;base64,AAAA',
+      'data:text/html;base64,AAAA',
+      '//example.com/a.png',
+    ]) {
+      const { container, unmount } = render(<RecipeThumb recipe={r} foods={FOODS_FIXTURE} photoUrl={bad} />)
+      expect(container.querySelector('img')).toBeNull()
+      expect(screen.getByRole('img', { name: 'Purée du dimanche' }).tagName).toBe('SPAN')
+      unmount()
+    }
+  })
+
+  it('accepts raster data URLs', () => {
+    const r = recipe([{ foodId: 'carotte', gramsPerPortion: 50 }], { kind: 'photo', imageId: 'i1' })
+    for (const ok of ['data:image/png;base64,AAAA', 'data:image/jpeg;base64,AAAA', 'data:image/webp;base64,AAAA']) {
+      const { container, unmount } = render(<RecipeThumb recipe={r} foods={FOODS_FIXTURE} photoUrl={ok} />)
+      expect(container.querySelector('img')).toHaveAttribute('src', ok)
+      unmount()
+    }
+  })
+
   it('RecipeThumb shows at most 3 ingredient icons otherwise', () => {
     const r = recipe([
       { foodId: 'carotte', gramsPerPortion: 10 },
