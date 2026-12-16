@@ -54,6 +54,30 @@ describe('App', () => {
     expect(await screen.findByText('Recette w-main-lundi-midi')).toBeInTheDocument()
   })
 
+  it('shows the shopping list of the saved week on the Courses tab', async () => {
+    const user = userEvent.setup()
+    const services = await fakeServices()
+    await services.db.weeks.put(makeWeek('2026-12-14', 'w'))
+    render(<App services={services} />)
+    await screen.findByText('Recette w-main-lundi-midi')
+
+    await user.click(screen.getByRole('button', { name: 'Courses' }))
+
+    expect(screen.getByRole('heading', { name: 'Liste de courses' })).toBeInTheDocument()
+    expect(await screen.findByRole('checkbox', { name: 'Carotte' })).toBeInTheDocument()
+  })
+
+  it('switches to the Semaine tab from the empty Courses state', async () => {
+    const user = userEvent.setup()
+    render(<App services={await fakeServices()} />)
+    await user.click(screen.getByRole('button', { name: 'Courses' }))
+
+    await user.click(await screen.findByRole('button', { name: 'Aller à la semaine' }))
+
+    expect(screen.getByRole('heading', { name: 'Vos 12 repas' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Semaine' })).toHaveAttribute('aria-current', 'page')
+  })
+
   it('opens the Batch tab from "Lancer la session du dimanche"', async () => {
     const user = userEvent.setup()
     const services = await fakeServices()
