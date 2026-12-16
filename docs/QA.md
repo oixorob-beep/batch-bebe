@@ -6,7 +6,7 @@ Résultat attendu = ce que vous devez voir. Si ce n'est pas le cas, notez ce que
 
 ## 1. Hébergement de l'application
 
-**Statut : non réalisé (GitHub Pages retenu, publication à faire).** L'application est un site statique : il suffit de mettre en ligne le contenu du dossier `dist/` en **HTTPS** (obligatoire pour l'installation et le fonctionnement hors connexion). Deux options, à titre indicatif ; l'interface de ces services évolue, suivez leur documentation pour le détail.
+**Statut : réalisé (GitHub Pages) : `https://oixorob-beep.github.io/batch-bebe/`.** Le service worker n'a pas pu être vérifié dans le navigateur intégré de l'outil (échec d'enregistrement, fichiers pourtant servis correctement) : à confirmer sur un vrai téléphone (points 3.4 à 3.6). L'application est un site statique : il suffit de mettre en ligne le contenu du dossier `dist/` en **HTTPS** (obligatoire pour l'installation et le fonctionnement hors connexion). Deux options, à titre indicatif ; l'interface de ces services évolue, suivez leur documentation pour le détail.
 
 Dans les deux cas, commencez par construire le site :
 

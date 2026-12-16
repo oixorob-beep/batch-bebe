@@ -6,4 +6,4 @@ compatibility_date = "2026-12-01"
 # Adresse(s) autorisée(s) à utiliser le relais, séparées par des virgules.
 # Remplacez CHANGE-ME par l'adresse où l'application est hébergée, par exemple :
 #   ALLOWED_ORIGIN = "https://mon-app.example.com,http://localhost:5173"
-ALLOWED_ORIGIN = "https://CHANGE-ME.example"
+ALLOWED_ORIGIN = "https://oixorob-beep.github.io"
