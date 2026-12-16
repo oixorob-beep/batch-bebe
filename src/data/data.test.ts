@@ -5,6 +5,7 @@ import * as lucide from 'lucide-react'
 import { PORTION_RANGES, PROTEIN_DAILY_CAP_G } from './portions'
 import { DATA_STATUS } from './sources'
 import { AGE_BANDS } from '../domain/ages'
+import { areFamiliesCompatible, areFamiliesForbidden } from '../domain/validate'
 import type { AgeBandId, Aisle } from '../domain/types'
 
 const AISLES: Aisle[] = ['fruits-legumes', 'viandes-poissons', 'cremerie', 'epicerie', 'surgeles']
@@ -120,6 +121,19 @@ describe('reference data', () => {
       expect(t.source, key).toMatch(/^https:\/\//)
       expect(['official', 'judgement', 'plan'], key).toContain(t.basis)
       expect(t.provisional, key).toBe(true)
+    }
+  })
+
+  it('savory base families: every pair is either compatible or forbidden, none unlisted', () => {
+    const base = [
+      'legume-doux', 'legume-sucre', 'legume-vert', 'chou', 'allium', 'solanacee', 'racine',
+      'feculent-neutre', 'volaille', 'viande-rouge', 'poisson-maigre', 'poisson-gras', 'oeuf', 'laitier', 'legumineuse',
+    ]
+    for (const a of base) {
+      for (const b of base) {
+        const ok = areFamiliesCompatible(a, b) || areFamiliesForbidden(a, b)
+        expect(ok, `${a}/${b}`).toBe(true)
+      }
     }
   })
 })

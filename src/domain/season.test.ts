@@ -32,6 +32,11 @@ describe('seasonMonthOf', () => {
     expect(seasonMonthOf('2027-01-04')).toBe(1)
     expect(seasonMonthOf('2026-03-02')).toBe(3)
   })
+  it('throws on malformed or impossible dates', () => {
+    for (const bad of ['2026-13-01', '2026-00-10', 'abc', '', '2026-12-99', '2026-12-00', '2026-02-30', '2026-1-4', '2026-12-14T00:00']) {
+      expect(() => seasonMonthOf(bad), bad).toThrow()
+    }
+  })
 })
 
 describe('planningMonday (local time)', () => {
@@ -44,6 +49,9 @@ describe('planningMonday (local time)', () => {
   it('Tuesday to Saturday give the next Monday', () => {
     expect(planningMonday(new Date(2026, 11, 15))).toBe('2026-12-21')
     expect(planningMonday(new Date(2026, 11, 19, 23, 59))).toBe('2026-12-21')
+  })
+  it('throws on an invalid date instead of returning NaN', () => {
+    expect(() => planningMonday(new Date(NaN))).toThrow()
   })
   it('crosses month and year boundaries', () => {
     expect(planningMonday(new Date(2026, 11, 29))).toBe('2027-01-04')

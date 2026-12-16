@@ -1,5 +1,5 @@
 import { AGE_BANDS } from './ages'
-import { PAIRINGS } from '../data/pairings'
+import { PAIRINGS, type Pairings } from '../data/pairings'
 import { PORTION_RANGES } from '../data/portions'
 import { isFrozenSubstitute, isInSeason } from './season'
 import type { AgeBandId, Food, Recipe } from './types'
@@ -14,6 +14,7 @@ export interface Violation {
     | 'PAIRING'
     | 'QUANTITY'
     | 'UNKNOWN_FOOD'
+    | 'NO_INGREDIENTS'
   foodId?: string
   message: string
 }
@@ -26,17 +27,30 @@ export interface ValidationContext {
   excludedAllergens?: string[]
 }
 
-/**
- * Deux aliments s'associent si leurs familles de saveurs sont identiques ou si l'une des deux
- * liste l'autre dans PAIRINGS.compatible (relation symétrique par définition). Une paire de
- * PAIRINGS.forbidden (familles, dans un sens ou dans l'autre) est toujours refusée. Une famille
- * absente de la table n'est compatible avec aucune autre : lecture la plus prudente.
- */
-function isPairingOk(a: string, b: string): boolean {
-  if (PAIRINGS.forbidden.some(([x, y]) => (x === a && y === b) || (x === b && y === a))) return false
-  if (a === b) return true
-  return (PAIRINGS.compatible[a] ?? []).includes(b) || (PAIRINGS.compatible[b] ?? []).includes(a)
+const sameUnordered = (p: [string, string], a: string, b: string): boolean =>
+  (p[0] === a && p[1] === b) || (p[0] === b && p[1] === a)
+
+/** Paire de familles déclarée dans `forbidden` (dans un sens ou dans l'autre). */
+export function areFamiliesForbidden(a: string, b: string, pairings: Pairings = PAIRINGS): boolean {
+  return pairings.forbidden.some((p) => sameUnordered(p, a, b))
 }
+
+/**
+ * Compatibilité de deux familles de saveurs, symétrique par définition : une paire interdite est toujours
+ * refusée ; sinon deux familles sont compatibles si elles sont identiques, si elles appartiennent au même
+ * groupe, ou si l'une des deux liste l'autre dans `compatible`. Une famille absente de la table n'est
+ * compatible avec aucune autre (lecture la plus prudente).
+ */
+export function areFamiliesCompatible(a: string, b: string, pairings: Pairings = PAIRINGS): boolean {
+  if (areFamiliesForbidden(a, b, pairings)) return false
+  if (a === b) return true
+  if ((pairings.groups ?? []).some((g) => g.includes(a) && g.includes(b))) return true
+  return (pairings.compatible[a] ?? []).includes(b) || (pairings.compatible[b] ?? []).includes(a)
+}
+
+/** Matières grasses et herbes/épices : exemptées du contrôle de compatibilité (pas des paires interdites). */
+const isCompatibilityExempt = (f: Food): boolean =>
+  f.category === 'matiere-grasse' || f.category === 'herbe-epice'
 
 /** Contrôle déterministe d'une recette : toutes les violations sont collectées ; [] = acceptée. */
 export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violation[] {
@@ -47,13 +61,26 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
   const excluded = new Set(ctx.excludedAllergens ?? [])
   const known: Food[] = []
 
+  if (recipe.ingredients.length === 0) {
+    violations.push({ code: 'NO_INGREDIENTS', message: 'La recette ne contient aucun ingrédient.' })
+  }
+
+  // Un aliment présent plusieurs fois est contrôlé une seule fois, quantités cumulées.
+  const merged = new Map<string, { grams: number; valid: boolean }>()
   for (const ing of recipe.ingredients) {
-    const food = byId.get(ing.foodId)
+    const entry = merged.get(ing.foodId) ?? { grams: 0, valid: true }
+    if (!Number.isFinite(ing.gramsPerPortion) || ing.gramsPerPortion <= 0) entry.valid = false
+    entry.grams += ing.gramsPerPortion
+    merged.set(ing.foodId, entry)
+  }
+
+  for (const [foodId, { grams, valid }] of merged) {
+    const food = byId.get(foodId)
     if (!food) {
       violations.push({
         code: 'UNKNOWN_FOOD',
-        foodId: ing.foodId,
-        message: `Aliment inconnu : ${ing.foodId}.`,
+        foodId,
+        message: `Aliment inconnu : ${foodId}.`,
       })
       continue
     }
@@ -94,13 +121,21 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
       })
     }
 
-    const range = ranges[food.category]
-    if (range && (ing.gramsPerPortion < range.minG || ing.gramsPerPortion > range.maxG)) {
+    if (!valid) {
       violations.push({
         code: 'QUANTITY',
         foodId: food.id,
-        message: `${food.name} : ${ing.gramsPerPortion} g par portion, attendu de ${range.minG} à ${range.maxG} g.`,
+        message: `${food.name} : quantité invalide (un nombre de grammes positif est attendu).`,
       })
+    } else {
+      const range = ranges[food.category]
+      if (range && !(grams >= range.minG && grams <= range.maxG)) {
+        violations.push({
+          code: 'QUANTITY',
+          foodId: food.id,
+          message: `${food.name} : ${grams} g par portion, attendu de ${range.minG} à ${range.maxG} g.`,
+        })
+      }
     }
   }
 
@@ -127,7 +162,11 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
       const key = [a.id, b.id].sort().join('|')
       if (seen.has(key)) continue
       seen.add(key)
-      if (!isPairingOk(a.flavorFamily, b.flavorFamily)) {
+      const ok =
+        isCompatibilityExempt(a) || isCompatibilityExempt(b)
+          ? !areFamiliesForbidden(a.flavorFamily, b.flavorFamily)
+          : areFamiliesCompatible(a.flavorFamily, b.flavorFamily)
+      if (!ok) {
         violations.push({
           code: 'PAIRING',
           foodId: b.id,

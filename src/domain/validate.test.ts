@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Food, Recipe } from './types'
-import { validateRecipe, type ValidationContext } from './validate'
+import type { Pairings } from '../data/pairings'
+import { areFamiliesCompatible, validateRecipe, type ValidationContext } from './validate'
 
 const mk = (over: Partial<Food> & Pick<Food, 'id'>): Food => ({
   name: over.id,
@@ -186,5 +187,74 @@ describe('validateRecipe', () => {
     for (const code of ['AGE_MIN', 'OUT_OF_SEASON', 'QUANTITY', 'UNKNOWN_FOOD', 'TEXTURE']) {
       expect(c).toContain(code)
     }
+  })
+  it('aggregates a duplicated ingredient before the quantity check', () => {
+    const r = recipe([
+      { foodId: 'carrot', gramsPerPortion: 100 },
+      { foodId: 'carrot', gramsPerPortion: 100 },
+    ])
+    expect(validateRecipe(r, ctx()).filter((v) => v.code === 'QUANTITY')).toHaveLength(1)
+  })
+
+  it('reports AGE_MIN, ALLERGEN and OUT_OF_SEASON once per duplicated food', () => {
+    const dup = (id: string) => [
+      { foodId: id, gramsPerPortion: 10 },
+      { foodId: id, gramsPerPortion: 10 },
+    ]
+    expect(codes(recipe(dup('honey'))).filter((c) => c === 'AGE_MIN')).toHaveLength(1)
+    expect(codes(recipe(dup('zucchini')), ctx({ month: 12 })).filter((c) => c === 'OUT_OF_SEASON')).toHaveLength(1)
+    expect(
+      codes(recipe(dup('peanut-oil')), ctx({ excludedAllergens: ['arachide'] })).filter((c) => c === 'ALLERGEN'),
+    ).toHaveLength(1)
+  })
+
+  it('rejects a recipe without ingredients', () => {
+    expect(codes(recipe([]))).toContain('NO_INGREDIENTS')
+  })
+
+  it('rejects non-finite or non-positive quantities, even without a range', () => {
+    for (const g of [NaN, Infinity, 0, -5]) {
+      expect(codes(recipe([{ foodId: 'carrot', gramsPerPortion: g }])), String(g)).toContain('QUANTITY')
+      expect(codes(recipe([{ foodId: 'chocolate', gramsPerPortion: g }])), String(g)).toContain('QUANTITY')
+    }
+  })
+
+  it('does not apply the compatibility check to oil and herbs', () => {
+    const herb = mk({ id: 'basil', category: 'herbe-epice', flavorFamily: 'herbe-douce' })
+    const r = recipe([
+      { foodId: 'apple', gramsPerPortion: 60 },
+      { foodId: 'peanut-oil', gramsPerPortion: 3 },
+      { foodId: 'basil', gramsPerPortion: 1 },
+    ])
+    expect(codes(r, ctx({ foods: [...FOODS, herb] }))).not.toContain('PAIRING')
+  })
+})
+
+describe('areFamiliesCompatible (injected data)', () => {
+  const data: Pairings = {
+    compatible: { a: ['b'], c: [], d: ['e'] },
+    forbidden: [['d', 'e']],
+    groups: [['g1', 'g2'], ['h1']],
+  }
+  it('is symmetric for a one-sided listing', () => {
+    expect(areFamiliesCompatible('a', 'b', data)).toBe(true)
+    expect(areFamiliesCompatible('b', 'a', data)).toBe(true)
+    expect(areFamiliesCompatible('a', 'c', data)).toBe(false)
+    expect(areFamiliesCompatible('c', 'a', data)).toBe(false)
+  })
+  it('same family is compatible, unknown families are not', () => {
+    expect(areFamiliesCompatible('zzz', 'zzz', data)).toBe(true)
+    expect(areFamiliesCompatible('zzz', 'a', data)).toBe(false)
+  })
+  it('two families of the same group are compatible, across groups they are not', () => {
+    expect(areFamiliesCompatible('g1', 'g2', data)).toBe(true)
+    expect(areFamiliesCompatible('g2', 'g1', data)).toBe(true)
+    expect(areFamiliesCompatible('g1', 'h1', data)).toBe(false)
+  })
+  it('forbidden wins, in both directions, even when listed or grouped', () => {
+    expect(areFamiliesCompatible('d', 'e', data)).toBe(false)
+    expect(areFamiliesCompatible('e', 'd', data)).toBe(false)
+    const grouped: Pairings = { compatible: {}, forbidden: [['g1', 'g2']], groups: [['g1', 'g2']] }
+    expect(areFamiliesCompatible('g2', 'g1', grouped)).toBe(false)
   })
 })

@@ -1,16 +1,35 @@
+export interface Pairings {
+  /** Compatibilités explicites (relation symétrique : il suffit qu'un des deux côtés liste l'autre). */
+  compatible: Record<string, string[]>
+  /** Paires toujours refusées, dans un sens comme dans l'autre ; l'emporte sur tout le reste. */
+  forbidden: [string, string][]
+  /** Groupes de familles : deux familles d'un même groupe sont compatibles, sauf paire interdite. */
+  groups?: string[][]
+}
+
 /**
  * Associations de familles de saveurs (clé `flavorFamily` de FOODS).
  * Il s'agit d'affinités culinaires, pas de consignes médicales ; table provisional: true (voir sources.ts).
- * - compatible : familles qui se marient bien dans un même plat.
+ * - groups : un groupe « salé » (légumes, féculents, viandes, poissons, oeuf, légumineuses, laitier) et un
+ *   groupe « fruits » ; deux familles d'un même groupe se marient, sauf paire de `forbidden`.
+ * - compatible : liens entre groupes ou avec les familles hors groupe (matières grasses, herbes, épices,
+ *   noix, sucrant, condiment) ; les mélanges légume-fruit (purées carotte-pomme) et laitier-fruit y figurent.
+ *   Fruit avec viande ou poisson n'est volontairement jamais listé.
  * - forbidden : paires à ne pas mélanger dans un même plat (une seule protéine par plat, goûts qui jurent).
+ * La compatibilité est évaluée par `areFamiliesCompatible` (src/domain/validate.ts).
  */
-export const PAIRINGS: {
-  compatible: Record<string, string[]>
-  forbidden: [string, string][]
-} = {
+export const PAIRINGS: Pairings = {
+  groups: [
+    [
+      'legume-doux', 'legume-sucre', 'legume-vert', 'chou', 'allium', 'solanacee', 'racine',
+      'feculent-neutre', 'legumineuse', 'volaille', 'viande-rouge', 'poisson-maigre', 'poisson-gras',
+      'fruits-de-mer', 'oeuf', 'laitier',
+    ],
+    ['fruit-doux', 'fruit-acide', 'fruit-rouge', 'fruit-noyau', 'fruit-melon', 'fruit-exotique'],
+  ],
   compatible: {
-    'legume-doux': ['legume-sucre', 'legume-vert', 'allium', 'racine', 'solanacee', 'feculent-neutre', 'volaille', 'viande-rouge', 'poisson-maigre', 'poisson-gras', 'oeuf', 'legumineuse', 'laitier', 'matiere-grasse', 'herbe-douce', 'epice-douce'],
-    'legume-sucre': ['legume-doux', 'allium', 'racine', 'feculent-neutre', 'volaille', 'viande-rouge', 'legumineuse', 'laitier', 'matiere-grasse', 'herbe-douce', 'epice-douce'],
+    'legume-doux': ['legume-sucre', 'legume-vert', 'allium', 'racine', 'solanacee', 'feculent-neutre', 'volaille', 'viande-rouge', 'poisson-maigre', 'poisson-gras', 'oeuf', 'legumineuse', 'laitier', 'matiere-grasse', 'herbe-douce', 'epice-douce', 'fruit-doux', 'fruit-acide', 'fruit-rouge', 'fruit-noyau', 'fruit-melon', 'fruit-exotique'],
+    'legume-sucre': ['legume-doux', 'allium', 'racine', 'feculent-neutre', 'volaille', 'viande-rouge', 'legumineuse', 'laitier', 'matiere-grasse', 'herbe-douce', 'epice-douce', 'fruit-doux', 'fruit-acide', 'fruit-rouge', 'fruit-noyau', 'fruit-melon', 'fruit-exotique'],
     'legume-vert': ['legume-doux', 'allium', 'feculent-neutre', 'volaille', 'poisson-maigre', 'poisson-gras', 'oeuf', 'laitier', 'matiere-grasse', 'herbe-douce'],
     chou: ['legume-doux', 'allium', 'racine', 'feculent-neutre', 'volaille', 'viande-rouge', 'oeuf', 'laitier', 'matiere-grasse', 'herbe-douce'],
     racine: ['legume-doux', 'legume-sucre', 'chou', 'allium', 'feculent-neutre', 'volaille', 'viande-rouge', 'legumineuse', 'matiere-grasse', 'herbe-douce'],
