@@ -96,6 +96,8 @@ interface FakeOpts {
   delayMs?: number
   calls?: GenerationRequest[]
   stats?: { maxInFlight: number }
+  freezable?: boolean
+  idPrefix?: string
 }
 const fakeGenerator = (opts: FakeOpts = {}): RecipeGenerator => {
   let n = 0
@@ -109,13 +111,14 @@ const fakeGenerator = (opts: FakeOpts = {}): RecipeGenerator => {
     if (opts.stats) opts.stats.maxInFlight = Math.max(opts.stats.maxInFlight, inFlight)
     try {
       if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs))
-      const id = `gen-${my}`
+      const id = `${opts.idPrefix ?? 'gen'}-${my}`
+      const freezable = opts.freezable ?? true
       if (req.slot === 'fruit') {
         const [a, b] = fruits[my % fruits.length]
-        return mkRecipe(id, 'fruit', [[a, 60], [b, 60]], 'ecrase')
+        return { ...mkRecipe(id, 'fruit', [[a, 60], [b, 60]], 'ecrase'), freezable }
       }
       const protein = (req.preferProtein ?? 'viande') as keyof typeof PROTEIN_FOOD
-      return mainRecipe(id, req.slot, vegs[my % vegs.length], protein, req.preferTexture ?? 'morceaux')
+      return { ...mainRecipe(id, req.slot, vegs[my % vegs.length], protein, req.preferTexture ?? 'morceaux'), freezable }
     } finally {
       inFlight--
     }
@@ -144,6 +147,8 @@ const richLibrary = (prefix = 'lib'): Recipe[] => {
   }
   return out
 }
+
+const nonFreezable = (r: Recipe): Recipe => ({ ...r, freezable: false })
 
 const allRecipes = (week: Week): Recipe[] => week.meals.flatMap((m) => [m.main, m.fruit])
 const countBy = (items: string[]): Map<string, number> => {
@@ -390,7 +395,45 @@ describe('composeWeek', () => {
     }
     expect(lib.filter((r) => r.id.startsWith('h-')).every((r) => animalGrams(r) === 15)).toBe(true)
     for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
-      const week = await composeWeek(baseInput({ library: lib, rng: seeded(seed) }))
+      const calls: GenerationRequest[] = []
+      const week = await composeWeek(baseInput({ library: lib, rng: seeded(seed), generator: fakeGenerator({ calls }) }))
+      // The library alone can satisfy the week: the cap is enforced by picking, not by generating around it.
+      expect(calls, `seed ${seed}`).toHaveLength(0)
+      for (const day of ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi']) {
+        const total = week.meals.filter((m) => m.day === day).reduce((s, m) => s + animalGrams(m.main), 0)
+        expect(total, `${day} seed ${seed}`).toBeLessThanOrEqual(cap)
+      }
+    }
+  })
+
+  it('respects the daily protein cap at band 6-8 (10 g: one 5 g viande + 5 g oeuf recipe fills the day)', async () => {
+    const B = '6-8' as const
+    const mk = (id: string, slot: Slot | 'fruit', ings: [string, number][], texture: Texture): Recipe => ({
+      ...mkRecipe(id, slot, ings),
+      textures: { [B]: texture },
+    })
+    const lib: Recipe[] = []
+    for (let i = 0; i < 6; i++) {
+      for (const slot of ['midi', 'soir'] as const) {
+        const tex: Texture = i % 2 ? 'lisse' : 'ecrase'
+        const base: [string, number][] = [[VEGS[i], 80], ['pomme-de-terre', 50]]
+        // heavy: 10 g (5 viande + 5 oeuf) or 10 g (5 poisson + 5 oeuf); medium: 5 g; none: legume only.
+        lib.push(mk(`h-${slot}-${i}`, slot, [...base, i % 2 ? ['poulet', 5] : ['cabillaud', 5], ['oeuf', 5]], tex))
+        lib.push(mk(`k-${slot}-${i}`, slot, [...base, ['poulet', 5]], tex))
+        lib.push(mk(`m-${slot}-${i}`, slot, [...base, ['lentille-corail', 30]], tex))
+        lib.push(mk(`l-${slot}-${i}`, slot, [[VEGS[(i + 1) % 8], 80], ['pomme-de-terre', 50]], tex))
+      }
+      const [a, b] = FRUITS[i]
+      lib.push(mk(`fr-${i}`, 'fruit', [[a, 50], [b, 40]], 'ecrase'))
+    }
+    const cap = PROTEIN_DAILY_CAP_G[B]
+    expect(cap).toBe(10)
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      const calls: GenerationRequest[] = []
+      const week = await composeWeek(
+        baseInput({ band: B, library: lib, rng: seeded(seed), generator: fakeGenerator({ calls }) }),
+      )
+      expect(calls, `seed ${seed}`).toHaveLength(0)
       for (const day of ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi']) {
         const total = week.meals.filter((m) => m.day === day).reduce((s, m) => s + animalGrams(m.main), 0)
         expect(total, `${day} seed ${seed}`).toBeLessThanOrEqual(cap)
@@ -414,6 +457,110 @@ describe('composeWeek', () => {
     const a = await composeWeek(baseInput({ library, rng: seeded(42) }))
     const b = await composeWeek(baseInput({ library, rng: seeded(42) }))
     expect(allRecipes(a).map((r) => r.id)).toEqual(allRecipes(b).map((r) => r.id))
+  })
+})
+
+describe('composeWeek: freezer meals need freezable recipes', () => {
+  it('an all-non-freezable library can only serve the fridge meals; the freezer meals are generated', async () => {
+    const calls: GenerationRequest[] = []
+    const library = richLibrary().map(nonFreezable)
+    const week = await composeWeek(baseInput({ library, generator: fakeGenerator({ calls }) }))
+    expect(week.meals.map((m) => m.storage)).toEqual(
+      week.meals.map((_, i) => (i < 3 ? 'frigo' : 'congelateur')),
+    )
+    for (const m of week.meals) {
+      if (m.storage === 'congelateur') {
+        expect(m.main.freezable, `${m.day} ${m.slot}`).toBe(true)
+        expect(m.fruit.freezable, `${m.day} ${m.slot}`).toBe(true)
+        expect(m.main.id.startsWith('gen-')).toBe(true)
+        expect(m.fruit.id.startsWith('gen-')).toBe(true)
+      }
+    }
+    // The library is still used where it is allowed.
+    expect(week.meals.slice(0, 3).some((m) => m.main.id.startsWith('lib-') || m.fruit.id.startsWith('lib-'))).toBe(true)
+    expect(calls.length).toBeGreaterThan(0)
+  })
+
+  it('throws WeekIncompleteError for the freezer meals when nothing freezable can be produced', async () => {
+    const library = richLibrary().map(nonFreezable)
+    const generator: RecipeGenerator = async () => {
+      throw new Error('hors ligne')
+    }
+    const err = await composeWeek(baseInput({ library, generator })).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(WeekIncompleteError)
+    expect((err as WeekIncompleteError).missing).toBe(9) // everything after Tuesday midi
+  })
+
+  it('treats a generated non-freezable recipe at a freezer position as a failed generation', async () => {
+    const generator = fakeGenerator({ freezable: false })
+    const err = await composeWeek(baseInput({ generator })).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(WeekIncompleteError)
+    const e = err as WeekIncompleteError
+    expect(e.missing).toBe(9)
+    expect(e.reasons.join(' ')).toMatch(/non congelable/i)
+  })
+
+  it('sets mustBeFreezable on generator requests for freezer positions only', async () => {
+    const calls: GenerationRequest[] = []
+    await composeWeek(baseInput({ generator: fakeGenerator({ calls }) }))
+    // 12 mains + 12 fruits: 3 fridge meals (6 requests), 9 freezer meals (18 requests).
+    expect(calls).toHaveLength(24)
+    expect(calls.filter((c) => c.mustBeFreezable === true)).toHaveLength(18)
+    expect(calls.filter((c) => c.mustBeFreezable !== true)).toHaveLength(6)
+    expect(calls.every((c) => c.mustBeFreezable === undefined || c.mustBeFreezable === true)).toBe(true)
+  })
+})
+
+describe('composeWeek: robustness and reachable variety', () => {
+  it('turns malformed generated recipes into failed generations instead of rejecting', async () => {
+    const malformed: Recipe[] = [
+      { ...mainRecipe('m1', 'midi', 'carotte', 'viande'), textures: undefined as unknown as Recipe['textures'] },
+      { ...mainRecipe('m2', 'midi', 'carotte', 'viande'), ingredients: [null as unknown as Recipe['ingredients'][0]] },
+      { ...mainRecipe('m3', 'midi', 'carotte', 'viande'), title: undefined as unknown as string },
+      null as unknown as Recipe,
+    ]
+    let n = 0
+    const generator: RecipeGenerator = async () => malformed[n++ % malformed.length]
+    const err = await composeWeek(baseInput({ generator })).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(WeekIncompleteError)
+    expect((err as WeekIncompleteError).missing).toBe(12)
+    expect((err as WeekIncompleteError).reasons.join(' ')).toMatch(/illisible/)
+  })
+
+  it('does not hard-fail when fewer than 3 protein categories are reachable for the band', async () => {
+    // Only viande and oeuf exist in the reference list: at most 2 categories can be reached.
+    const foods = FOODS.filter((f) => f.category !== 'poisson' && f.category !== 'legumineuse')
+    const calls: GenerationRequest[] = []
+    const week = await composeWeek(baseInput({ foods, generator: fakeGenerator({ calls }) }))
+    expect(week.meals).toHaveLength(12)
+    const cats = new Set(week.meals.filter((m) => m.slot === 'midi').map((m) => proteinCategory(m.main, foods)))
+    cats.delete('none')
+    expect([...cats].every((c) => c === 'viande' || c === 'oeuf')).toBe(true)
+    expect(cats.size).toBe(2) // still as varied as the data allows
+    // The generator is never asked for an unreachable category.
+    expect(calls.every((c) => c.preferProtein === undefined || c.preferProtein === 'viande' || c.preferProtein === 'oeuf')).toBe(true)
+  })
+
+  it('ignores categories whose foods are too old for the band (6-8 months)', async () => {
+    // Keep only one poisson food, but one that is not allowed before 12 months: poisson is unreachable at 6-8.
+    const foods = FOODS.filter((f) => f.category !== 'poisson' || f.id === 'crevette')
+    const recipe = (id: string, slot: Slot | 'fruit', ings: [string, number][], t: Texture): Recipe => ({
+      ...mkRecipe(id, slot, ings),
+      textures: { '6-8': t },
+    })
+    const calls: GenerationRequest[] = []
+    const generator: RecipeGenerator = async (req) => {
+      calls.push(req)
+      const id = `g-${calls.length}`
+      if (req.slot === 'fruit') return recipe(id, 'fruit', [['pomme', 60]], 'ecrase')
+      const food = { viande: ['poulet', 4], oeuf: ['oeuf', 4], legumineuse: ['lentille-corail', 30] }[
+        (req.preferProtein ?? 'viande') as 'viande' | 'oeuf' | 'legumineuse'
+      ] as [string, number]
+      return recipe(id, req.slot, [['carotte', 80], ['pomme-de-terre', 50], food], req.preferTexture ?? 'ecrase')
+    }
+    const week = await composeWeek(baseInput({ band: '6-8', foods, generator }))
+    expect(week.meals).toHaveLength(12)
+    expect(calls.every((c) => c.preferProtein !== 'poisson')).toBe(true)
   })
 })
 
@@ -446,6 +593,32 @@ describe('replaceMeal', () => {
     expect(total).toBeLessThanOrEqual(PROTEIN_DAILY_CAP_G[BAND])
     // The original week is not mutated.
     expect(week.meals[index]).toBe(before)
+  })
+
+  it('replaceMeal on a freezer meal never introduces a non-freezable main or fruit', async () => {
+    const week = await composeWeek(baseInput())
+    const index = 5 // mercredi soir: freezer
+    expect(week.meals[index].storage).toBe('congelateur')
+    const calls: GenerationRequest[] = []
+    // The library only offers non-freezable recipes, the generator freezable ones.
+    const library = richLibrary('nf').map(nonFreezable)
+    const next = await replaceMeal(week, index, baseInput({ library, generator: fakeGenerator({ calls, idPrefix: 'rep' }) }))
+    expect(next.meals[index].main.freezable).toBe(true)
+    expect(next.meals[index].fruit.freezable).toBe(true)
+    expect(next.meals[index].main.id.startsWith('rep-')).toBe(true)
+    expect(next.meals[index].fruit.id.startsWith('rep-')).toBe(true)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.every((c) => c.mustBeFreezable === true)).toBe(true)
+  })
+
+  it('replaceMeal on a fridge meal may use non-freezable library recipes', async () => {
+    const week = await composeWeek(baseInput())
+    const calls: GenerationRequest[] = []
+    const library = richLibrary('nf').map(nonFreezable)
+    const next = await replaceMeal(week, 0, baseInput({ library, generator: fakeGenerator({ calls }) }))
+    expect(next.meals[0].storage).toBe('frigo')
+    expect(next.meals[0].main.id.startsWith('nf-')).toBe(true)
+    expect(calls.every((c) => c.mustBeFreezable === undefined)).toBe(true)
   })
 
   it('replaceMeal throws WeekIncompleteError when no replacement can be found', async () => {

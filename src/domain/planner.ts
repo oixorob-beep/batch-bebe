@@ -31,6 +31,8 @@ export interface GenerationRequest {
   preferProtein?: FoodCategory
   avoidTitles: string[]
   allowFrozen: boolean
+  /** Présent (true) seulement pour un repas du congélateur : la recette doit être congelable. */
+  mustBeFreezable?: boolean
 }
 
 export type RecipeGenerator = (req: GenerationRequest) => Promise<Recipe>
@@ -120,9 +122,12 @@ async function runPool<T>(items: T[], limit: number, worker: (item: T) => Promis
 interface Position {
   day: Day
   slot: Slot
+  storage: 'frigo' | 'congelateur'
 }
 
-const POSITIONS: Position[] = DAYS.flatMap((day) => SLOTS.map((slot) => ({ day, slot })))
+const POSITIONS: Position[] = DAYS.flatMap((day) =>
+  SLOTS.map((slot) => ({ day, slot, storage: assignStorage(day, slot) })),
+)
 
 interface FillParams {
   positions: Position[]
@@ -158,7 +163,8 @@ const normTitle = (t: string): string => t.trim().toLowerCase()
  * Règles tenues à chaque ajout (bibliothèque ou génération) : recette valide, bon créneau, hors exclusions,
  * au plus 2 utilisations, plafond journalier de protéines animales (somme des deux plats du jour), et
  * variété encore atteignable (2 textures différentes si la tranche en a plusieurs, PROTEIN_MIN_DISTINCT
- * catégories de protéines au midi). Une recette générée qui enfreint une de ces règles est un échec
+ * catégories de protéines au midi, ramenées au nombre de catégories atteignables avec `foods` pour la
+ * tranche), et recette congelable pour un repas au congélateur (plat ET fruit). Une recette générée qui enfreint une de ces règles est un échec
  * de génération (nouvel essai, puis échec du repas).
  */
 async function fill(p: FillParams): Promise<FillResult> {
@@ -178,7 +184,11 @@ async function fill(p: FillParams): Promise<FillResult> {
   const partner = p.positions.map((pos, i) => p.positions.findIndex((q, j) => j !== i && q.day === pos.day))
   const midi = p.positions.flatMap((pos, i) => (pos.slot === 'midi' ? [i] : []))
   const textureNeed = Math.min(2, bandInfo.textures.length)
-  const proteinNeed = Math.min(PROTEIN_MIN_DISTINCT, midi.length)
+  // Catégories de protéines atteignables : au moins un aliment du référentiel adapté à la tranche (âge min.).
+  const reachableProteins = PROTEIN_CATEGORIES.filter((c) =>
+    p.foods.some((f) => f.category === c && f.minAgeMonths <= bandInfo.minMonths),
+  )
+  const proteinNeed = Math.min(PROTEIN_MIN_DISTINCT, midi.length, reachableProteins.length)
 
   // Réservations des générations en cours (indice du plat -> préférence demandée).
   const reservedTexture = new Map<number, Texture>()
@@ -245,6 +255,9 @@ async function fill(p: FillParams): Promise<FillResult> {
     const problems: string[] = []
     const expectedSlot = kind === 'main' ? p.positions[idx].slot : 'fruit'
     if (r.mealSlot !== expectedSlot) problems.push(`la recette est prévue pour « ${r.mealSlot} », pas « ${expectedSlot} ».`)
+    if (p.positions[idx].storage === 'congelateur' && !r.freezable) {
+      problems.push('recette non congelable pour un repas au congélateur.')
+    }
     if (p.excludedIds.has(r.id) || usage(r.id) >= MAX_USES) problems.push('recette déjà utilisée (historique ou 2 fois cette semaine).')
     if (kind === 'main') {
       if (!capOk(idx, r)) problems.push(`plafond journalier de protéines animales dépassé (${cap} g avec l'autre repas du jour).`)
@@ -317,7 +330,7 @@ async function fill(p: FillParams): Promise<FillResult> {
             if (midi.includes(idx)) {
               const proteins = midiProteins(idx)
               for (const [i, c] of reservedProtein) if (i !== idx) proteins.add(c)
-              preferProtein = PROTEIN_CATEGORIES.find((c) => !proteins.has(c))
+              preferProtein = reachableProteins.find((c) => !proteins.has(c))
             }
             if (preferTexture) reservedTexture.set(idx, preferTexture)
             else reservedTexture.delete(idx)
@@ -333,6 +346,7 @@ async function fill(p: FillParams): Promise<FillResult> {
             ...(preferProtein && { preferProtein }),
             avoidTitles: [...new Set([...p.excludedTitles, ...sameKindTitles, ...failedTitles])],
             allowFrozen,
+            ...(p.positions[idx].storage === 'congelateur' && { mustBeFreezable: true }),
           }
 
           let recipe: Recipe
@@ -343,20 +357,25 @@ async function fill(p: FillParams): Promise<FillResult> {
             continue
           }
 
+          // Une recette mal formée (champ manquant, valeur nulle...) est un échec de génération comme un autre.
           let problems: string[]
-          if (!recipe || !Array.isArray(recipe.ingredients) || typeof recipe.title !== 'string') {
-            problems = ['recette générée illisible.']
-          } else {
-            problems = validateRecipe(recipe, ctx).map((v) => v.message)
-            problems.push(...placementProblems(kind, idx, recipe))
-            if (usedTitles().has(normTitle(recipe.title))) problems.push('titre déjà utilisé.')
+          try {
+            if (!recipe || !Array.isArray(recipe.ingredients) || typeof recipe.title !== 'string') {
+              problems = ['recette générée illisible.']
+            } else {
+              problems = validateRecipe(recipe, ctx).map((v) => v.message)
+              problems.push(...placementProblems(kind, idx, recipe))
+              if (usedTitles().has(normTitle(recipe.title))) problems.push('titre déjà utilisé.')
+            }
+          } catch (error) {
+            problems = [`recette générée illisible (${error instanceof Error ? error.message : String(error)}).`]
           }
           if (problems.length === 0) {
             if (kind === 'main') mains[idx] = recipe
             else fruits[idx] = recipe
             return
           }
-          if (recipe && typeof recipe.title === 'string') failedTitles.push(recipe.title)
+          if (typeof recipe?.title === 'string') failedTitles.push(recipe.title)
           addReason(`${label(idx, kind)} : ${problems.join(' ')}`)
         }
       } finally {
@@ -375,6 +394,15 @@ async function fill(p: FillParams): Promise<FillResult> {
 
   const missing = p.positions.filter((_, i) => mains[i] === null || fruits[i] === null).length
   return { mains, fruits, missing, reasons }
+}
+
+/** Garde-fou : un repas du congélateur n'a jamais de recette non congelable (déjà garanti par fill). */
+function assertFreezerInvariant(meals: Meal[]): void {
+  for (const m of meals) {
+    if (m.storage === 'congelateur' && !(m.main.freezable && m.fruit.freezable)) {
+      throw new Error(`Repas ${m.day} ${m.slot} : recette non congelable placée au congélateur.`)
+    }
+  }
 }
 
 const uniqueById = (recipes: Recipe[]): Recipe[] => [...new Map(recipes.map((r) => [r.id, r])).values()]
@@ -406,13 +434,14 @@ export async function composeWeek(input: ComposeInput): Promise<Week> {
   })
   if (result.missing > 0) throw new WeekIncompleteError(result.missing, result.reasons)
 
-  const meals: Meal[] = POSITIONS.map(({ day, slot }, i) => ({
+  const meals: Meal[] = POSITIONS.map(({ day, slot, storage }, i) => ({
     day,
     slot,
     main: result.mains[i]!,
     fruit: result.fruits[i]!,
-    storage: assignStorage(day, slot),
+    storage,
   }))
+  assertFreezerInvariant(meals)
   return { mondayISO: input.mondayISO, band: input.band, meals, checked: [] }
 }
 
@@ -430,7 +459,7 @@ export async function replaceMeal(week: Week, index: number, input: ComposeInput
   const old = week.meals[index]
   const month = seasonMonthOf(week.mondayISO)
   const result = await fill({
-    positions: week.meals.map(({ day, slot }) => ({ day, slot })),
+    positions: week.meals.map(({ day, slot, storage }) => ({ day, slot, storage })),
     mains: week.meals.map((m, i) => (i === index ? null : m.main)),
     fruits: week.meals.map((m, i) => (i === index ? null : m.fruit)),
     band: week.band,
@@ -444,10 +473,9 @@ export async function replaceMeal(week: Week, index: number, input: ComposeInput
   })
   if (result.missing > 0) throw new WeekIncompleteError(result.missing, result.reasons)
 
-  return {
-    ...week,
-    meals: week.meals.map((m, i) =>
-      i === index ? { ...m, main: result.mains[i]!, fruit: result.fruits[i]! } : m,
-    ),
-  }
+  const meals = week.meals.map((m, i) =>
+    i === index ? { ...m, main: result.mains[i]!, fruit: result.fruits[i]! } : m,
+  )
+  assertFreezerInvariant([meals[index]])
+  return { ...week, meals }
 }
