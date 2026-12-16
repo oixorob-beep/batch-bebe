@@ -65,7 +65,7 @@ Prérequis : Internet, clé saisie.
 - [ ] **5.2** Regarder, repas par repas, ce que propose l'IA :
   - les **textures** correspondent à l'âge (lisse, écrasé ou morceaux) et il y a au moins deux textures différentes dans la semaine quand l'âge le permet ;
   - **aucun sel, sucre ni miel** (le miel compte comme sucre ajouté, à tout âge), et aucun mot comme « saler », « poivre » ou « entier » dans les titres et les notes ;
-  - **étouffement** : un fruit rond ou sec (raisin, myrtille, datte...) n'apparaît que mixé ou écrasé, jamais en morceaux ; un aliment dur à l'état cru (pomme, carotte...) servi en morceaux est cuit ; une texture « lisse » ou « écrasé » s'accompagne d'une étape de mixage ou d'écrasement ; à 24-36 mois (morceaux uniquement), aucun aliment rond ou sec ;
+  - **étouffement** : un fruit rond ou sec (raisin, myrtille, datte...) n'apparaît que mixé ou écrasé, jamais en morceaux ; un aliment dur à l'état cru (pomme, carotte...) est cuit (ou mixé si la texture est lisse ou écrasée) ; chaque aliment rond ou sec figure dans l'étape de mixage (lisse) ou de mixage/écrasement (écrasé) qui le réduit en purée, et pas seulement dans une autre étape ; à 24-36 mois (morceaux uniquement), aucun aliment rond ou sec ;
   - les **quantités** par portion sont plausibles pour l'âge (ni minuscules, ni excessives) ;
   - les légumes et fruits sont **de saison** pour le mois du lundi de la semaine (en hiver, un légume surgelé nature est signalé « surgelé » ; jamais de conserve) ;
   - **au plus 2 repas identiques** dans la semaine ; la viande, le poisson, l'œuf et les légumineuses sont variés.

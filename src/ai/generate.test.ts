@@ -113,7 +113,9 @@ describe('generateRecipe', () => {
   it('states the texture, choking and free-text rules in the prompt', () => {
     const prompt = buildRecipePrompt(req(), ctx)
     expect(prompt).toMatch(/Texture « lisse » : .*mixer/)
-    expect(prompt).toMatch(/uniquement mixés ou écrasés/)
+    expect(prompt).toMatch(/jamais en morceaux\. Chacun doit être listé dans les foodIds de l'étape « mixer »/)
+    expect(prompt).toMatch(/l'étape « mixer » ou « ecraser » \(texture écrasé\)/)
+    expect(prompt).toMatch(/les écraser à la fourchette sans les cuire ne suffit pas/)
     expect(prompt).toMatch(/CUITS/)
     expect(prompt).toMatch(/sans sel/)
     expect(prompt).not.toMatch(/Pas de miel avant 12 mois/)

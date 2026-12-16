@@ -124,13 +124,13 @@ const allowedFoods = (ctx: ValidationContext, allowFrozen: boolean): { food: Foo
 /** Règles de texture et d'étouffement (contrôlées par validateRecipe : TEXTURE_STEP, CHOKING), communes à la génération et à l'import. */
 export const TEXTURE_AND_CHOKING_RULES: string[] = [
   "- Texture « lisse » : la recette doit comporter une étape « mixer ». Texture « écrasé » (clé ecrase) : une étape « mixer » ou « ecraser ». La texture annoncée doit être réellement produite par les étapes.",
-  "- Aliments ronds ou secs (étouffement : raisin, cerise, myrtille, mirabelle, maïs doux, pois chiche, haricots secs, grenade, radis, dattes, pruneaux, abricots secs, châtaigne) : uniquement mixés ou écrasés (texture lisse ou écrasé), jamais en morceaux.",
-  "- Aliments durs à l'état cru (pomme, poire, carotte, céleri branche, concombre, chou, fenouil) : pour la texture « morceaux », ils doivent être CUITS, c'est-à-dire cités dans les foodIds d'une étape vapeur, four, casserole ou poele.",
+  "- Aliments ronds ou secs (étouffement : raisin, cerise, myrtille, mirabelle, maïs doux, pois chiche, haricots secs, grenade, radis, dattes, pruneaux, abricots secs, châtaigne) : jamais en morceaux. Chacun doit être listé dans les foodIds de l'étape « mixer » (texture lisse) ou de l'étape « mixer » ou « ecraser » (texture écrasé) qui le réduit en purée ; une étape de mixage ou d'écrasement qui ne le cite pas ne compte pas.",
+  "- Aliments durs à l'état cru (pomme, poire, carotte, céleri branche, concombre, chou, fenouil, brocoli) : ils doivent être CUITS, c'est-à-dire listés dans les foodIds d'une étape vapeur, four, casserole ou poele ; en texture lisse ou écrasé, ils peuvent aussi être listés dans les foodIds d'une étape « mixer » (les écraser à la fourchette sans les cuire ne suffit pas).",
 ]
 
 /** Règles sur le texte libre (titre, notes des étapes), contrôlées par validateRecipe (TEXT). */
 export const TEXT_RULES: string[] = [
-  "- N'écris jamais, dans le titre ni dans les notes, les mots sel, saler, salé, sucre, sucré, miel, poivre, piment, entier (aliment entier), noix, cacahuète. Seules les tournures « sans sel », « sans sucre », « lait entier », « blé entier » sont admises.",
+  "- N'écris jamais, dans le titre ni dans les notes, les mots sel, saler, salé, sucre, sucré, miel, sirop, cassonade, agave, bouillon, poivre, piment, entier (aliment entier), noix, amande, noisette, pistache, cajou, cacahuète, arachide, ni l'expression « sauce soja ». Seules les tournures « sans sel », « sans sucre », « lait entier », « blé entier » sont admises.",
 ]
 
 export const PAIRING_RULES = (): string[] => {

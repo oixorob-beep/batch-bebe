@@ -102,6 +102,60 @@ describe('validateRecipe on real data: choking, textures and quantities', () => 
     expect(run([['raisin', 60]], { band: '24-36', slot: 'fruit' }, 9)).toContain('CHOKING')
   })
 
+  describe('the risky food itself must be cited by the step that makes it safe', () => {
+    const step = (op: RecipeStep['op'], foodIds: string[]): RecipeStep => ({ op, foodIds, minutes: 5, note: 'Étape.' })
+    const cook = (foodIds: string[]) => step('casserole', foodIds)
+    const violations = (ids: [string, number][], steps: RecipeStep[], texture: 'lisse' | 'ecrase', month: number, band: '6-8' | '9-12' | '12-24' = '12-24') =>
+      validateRecipe(realRecipe(ids, { band, texture, steps, slot: ids.every(([id]) => ['pomme', 'myrtille', 'poire', 'raisin'].includes(id)) ? 'fruit' : 'midi' }), {
+        band, month, foods: FOODS, allowFrozen: false,
+      })
+
+    it('pomme + myrtille ecrase: the ecraser step citing only the pomme is refused, citing both is accepted', () => {
+      const ids: [string, number][] = [['pomme', 40], ['myrtille', 30]]
+      const bad = violations(ids, [cook(['pomme', 'myrtille']), step('ecraser', ['pomme'])], 'ecrase', 8)
+      expect(bad.filter((v) => v.code === 'CHOKING').map((v) => v.foodId)).toEqual(['myrtille'])
+      expect(bad.find((v) => v.code === 'CHOKING')?.message).toMatch(/myrtille/i)
+      expect(violations(ids, [cook(['pomme', 'myrtille']), step('ecraser', ['pomme', 'myrtille'])], 'ecrase', 8)).toEqual([])
+    })
+
+    it('carotte + pois chiche ecrase: the step citing only the carotte is refused, a mixer citing both is accepted', () => {
+      const ids: [string, number][] = [['carotte', 70], ['pois-chiche', 30]]
+      const bad = violations(ids, [cook(['carotte', 'pois-chiche']), step('ecraser', ['carotte'])], 'ecrase', 10)
+      expect(bad.filter((v) => v.code === 'CHOKING').map((v) => v.foodId)).toEqual(['pois-chiche'])
+      expect(violations(ids, [cook(['carotte', 'pois-chiche']), step('mixer', ['carotte', 'pois-chiche'])], 'ecrase', 10)).toEqual([])
+    })
+
+    it('a lisse rond/sec food must be cited by a mixer step: ecraser alone does not count', () => {
+      const ids: [string, number][] = [['carotte', 70], ['pois-chiche', 30]]
+      const steps = [cook(['carotte', 'pois-chiche']), step('mixer', ['carotte']), step('ecraser', ['pois-chiche'])]
+      expect(violations(ids, steps, 'lisse', 10, '9-12').map((v) => v.foodId)).toContain('pois-chiche')
+      expect(violations(ids, [cook(['carotte', 'pois-chiche']), step('mixer', ['carotte', 'pois-chiche'])], 'lisse', 10, '9-12')).toEqual([])
+    })
+
+    it('raw carotte declared ecrase: refused with only an ecraser step, accepted when a mixer step cites it', () => {
+      const bad = violations([['carotte', 80]], [step('ecraser', ['carotte'])], 'ecrase', 10)
+      expect(bad.map((v) => v.code)).toEqual(['CHOKING'])
+      expect(bad[0].foodId).toBe('carotte')
+      expect(violations([['carotte', 80]], [step('mixer', ['carotte'])], 'ecrase', 10)).toEqual([])
+    })
+
+    it('carotte cooked by vapeur then mashed is accepted; a cooking step not citing it is not enough', () => {
+      expect(violations([['carotte', 80]], [step('vapeur', ['carotte']), step('ecraser', ['carotte'])], 'ecrase', 10)).toEqual([])
+      expect(violations([['carotte', 80], ['pomme-de-terre', 60]], [step('vapeur', ['pomme-de-terre']), step('ecraser', ['carotte', 'pomme-de-terre'])], 'ecrase', 10).map((v) => v.code)).toContain('CHOKING')
+    })
+
+    it('a dur-cru food in a lisse recipe: accepted when a mixer step cites it, refused otherwise', () => {
+      expect(violations([['carotte', 80]], [step('mixer', ['carotte'])], 'lisse', 10, '6-8')).toEqual([])
+      const bad = violations([['carotte', 80], ['courgette', 40]], [step('mixer', ['courgette']), step('preparer', ['carotte'])], 'lisse', 7, '6-8')
+      expect(bad.map((v) => [v.code, v.foodId])).toContainEqual(['CHOKING', 'carotte'])
+    })
+
+    it('a note « laisser les grains entiers » is refused', () => {
+      const steps = [cook(['carotte']), { ...step('ecraser', ['carotte']), note: 'Laisser les grains entiers.' }]
+      expect(violations([['carotte', 80]], steps, 'ecrase', 10).map((v) => v.code)).toEqual(['TEXT'])
+    })
+  })
+
   it('catches forbidden free text in the title or notes', () => {
     expect(run([['carotte', 80]], { title: 'Carottes sucrées' }, 10)).toContain('TEXT')
     expect(run([['carotte', 80]], { title: 'Carottes sans sel' }, 10)).not.toContain('TEXT')

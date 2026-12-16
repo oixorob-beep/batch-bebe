@@ -82,10 +82,15 @@ const normalizeText = (text: string): string =>
 
 /** Mots interdits dans le texte libre (titre, notes d'étapes) : sel, sucre, miel, poivre, piment, aliments entiers, noix. */
 const FORBIDDEN_LIST = [
-  'sel', 'saler', 'salé', 'salée', 'salés', 'salées', 'sucre', 'sucrer', 'sucré', 'sucrée', 'sucrés', 'sucrées',
-  'miel', 'poivre', 'poivrer', 'poivré', 'poivrée', 'piment',
+  'sel', 'sels', 'saler', 'salé', 'salée', 'salés', 'salées', 'sucre', 'sucrer', 'sucré', 'sucrée', 'sucrés', 'sucrées',
+  'miel', 'miels', 'poivre', 'poivres', 'poivrer', 'poivré', 'poivrée', 'piment', 'piments',
+  'sirop', 'cassonade', 'agave', 'bouillon',
   'entier', 'entière', 'entiers', 'entières', 'noix', 'cacahuète', 'cacahuètes',
+  'amande', 'amandes', 'noisette', 'noisettes', 'pistache', 'pistaches', 'cajou', 'arachide', 'arachides',
 ]
+/** Expressions interdites (le mot seul est admis : « lait de soja », « pousses de soja »). */
+const FORBIDDEN_PHRASE_LIST = ['sauce soja', 'sauce de soja']
+const FORBIDDEN_PHRASES: ReadonlyMap<string, string> = new Map(FORBIDDEN_PHRASE_LIST.map((p) => [normalizeText(p), p]))
 /** Forme normalisée → forme affichée (avec accents). */
 const FORBIDDEN_WORDS: ReadonlyMap<string, string> = new Map(FORBIDDEN_LIST.map((w) => [normalizeText(w).trim(), w]))
 
@@ -100,16 +105,24 @@ const ALLOWED_PHRASES: readonly string[] = [
   'sans poivre',
   'lait entier',
   'blé entier',
-  'grain entier',
-  'grains entiers',
   'noix de saint-jacques',
+  'noix de beurre',
+  'noix de coco',
+  'pas de sel',
+  'pas de sucre',
+  'naturellement sucré',
+  'naturellement sucrée',
+  'naturellement sucrés',
+  'naturellement sucrées',
+  'sans sel ajouté',
 ].map((p) => normalizeText(p))
 
 /** Mots interdits trouvés dans un texte libre, après retrait des tournures autorisées. */
 export function forbiddenWordsIn(text: string): string[] {
   let t = normalizeText(text)
   for (const phrase of ALLOWED_PHRASES) t = t.split(phrase).join(' ')
-  return [...new Set(t.split(' ').flatMap((w) => FORBIDDEN_WORDS.get(w) ?? []))]
+  const phrases = [...FORBIDDEN_PHRASES].flatMap(([normalized, shown]) => (t.includes(normalized) ? [shown] : []))
+  return [...new Set([...t.split(' ').flatMap((w) => FORBIDDEN_WORDS.get(w) ?? []), ...phrases])]
 }
 
 /** Contrôle déterministe d'une recette : toutes les violations sont collectées ; [] = acceptée. */
@@ -225,7 +238,7 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
     })
   }
 
-  // Étouffement et texture déclarée : une texture ne peut pas mentir (elle exige l'étape qui la produit).
+  // Texture déclarée : elle exige une étape qui la produit (et, plus bas, que les aliments à risque y soient cités).
   if (texture === 'lisse' && !recipe.steps.some((s) => s.op === 'mixer')) {
     violations.push({
       code: 'TEXTURE_STEP',
@@ -238,24 +251,44 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
     })
   }
   if (texture) {
-    const cooked = new Set(
-      recipe.steps.filter((s) => COOKING_OPS.has(s.op)).flatMap((s) => s.foodIds),
-    )
+    const citedBy = (ops: readonly string[]): Set<string> =>
+      new Set(recipe.steps.filter((s) => ops.includes(s.op)).flatMap((s) => s.foodIds))
+    const cooked = citedBy([...COOKING_OPS])
+    const mixed = citedBy(['mixer'])
+    const mashed = citedBy(['mixer', 'ecraser'])
     for (const food of known) {
       if (!food.chokingRisk) continue
-      const smooth = texture === 'lisse' || texture === 'ecrase'
-      if ((food.chokingRisk === 'rond' || food.chokingRisk === 'sec') && !smooth) {
-        violations.push({
-          code: 'CHOKING',
-          foodId: food.id,
-          message: `${food.name} (${food.chokingRisk === 'rond' ? 'rond' : 'sec et collant'}) : risque d'étouffement, uniquement mixé ou écrasé (texture lisse ou écrasé), jamais en morceaux.`,
-        })
-      } else if (food.chokingRisk === 'dur-cru' && texture === 'morceaux' && !cooked.has(food.id)) {
-        violations.push({
-          code: 'CHOKING',
-          foodId: food.id,
-          message: `${food.name} est dur à l'état cru : en morceaux, il doit être cuit (une étape vapeur, four, casserole ou poêle doit le citer dans foodIds).`,
-        })
+      if (food.chokingRisk === 'rond' || food.chokingRisk === 'sec') {
+        const shape = food.chokingRisk === 'rond' ? 'rond' : 'sec et collant'
+        if (texture === 'morceaux') {
+          violations.push({
+            code: 'CHOKING',
+            foodId: food.id,
+            message: `${food.name} (${shape}) : risque d'étouffement, uniquement mixé ou écrasé (texture lisse ou écrasé), jamais en morceaux.`,
+          })
+        } else if (!(texture === 'lisse' ? mixed : mashed).has(food.id)) {
+          violations.push({
+            code: 'CHOKING',
+            foodId: food.id,
+            message: `${food.name} (${shape}) : risque d'étouffement, il doit être cité dans les foodIds de l'étape ${
+              texture === 'lisse' ? '« mixer »' : '« mixer » ou « écraser »'
+            } qui le réduit en purée (texture ${texture === 'lisse' ? 'lisse' : 'écrasé'}).`,
+          })
+        }
+      } else if (food.chokingRisk === 'dur-cru') {
+        if (texture === 'morceaux' && !cooked.has(food.id)) {
+          violations.push({
+            code: 'CHOKING',
+            foodId: food.id,
+            message: `${food.name} est dur à l'état cru : en morceaux, il doit être cuit (une étape vapeur, four, casserole ou poêle doit le citer dans foodIds).`,
+          })
+        } else if (texture !== 'morceaux' && !cooked.has(food.id) && !mixed.has(food.id)) {
+          violations.push({
+            code: 'CHOKING',
+            foodId: food.id,
+            message: `${food.name} est dur à l'état cru : il doit être cuit (étape vapeur, four, casserole ou poêle) ou mixé (étape « mixer »), et cité dans les foodIds de cette étape ; l'écraser à la fourchette ne suffit pas.`,
+          })
+        }
       }
     }
   }

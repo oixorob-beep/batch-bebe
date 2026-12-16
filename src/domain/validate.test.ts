@@ -353,12 +353,53 @@ describe('validateRecipe: choking, declared texture and free text', () => {
       recipe([{ foodId: 'carrot', gramsPerPortion: 80 }], { steps: [{ op: 'mixer', foodIds: [], minutes: 5, note }] })
     for (const note of [
       'Cuire sans sel.', 'Sans Sucre ajouté.', 'sans miel', 'sans poivre', 'Avec du lait entier.',
-      'Du blé entier cuit.', 'Des grains entiers de riz.', 'Cuire sans sel ni sucre.',
+      'Du blé entier cuit.', 'Cuire sans sel ni sucre.',
+      'Une noix de beurre.', 'Lait de coco et NOIX DE COCO râpée.', 'Pas de sel, pas de sucre.', 'Fruits naturellement sucrés.',
+      'Une compote naturellement sucrée.', 'Légumes naturellement sucrés', 'Cuire sans sel ajouté.', 'Du lait de soja nature.', 'Des pousses de soja.',
       'Mixer les carottes avec de l’eau de cuisson.', 'Le sélecteur est sensé.',
     ]) {
       expect(run(withNote(note), '6-8'), note).not.toContain('TEXT')
     }
     expect(run(withNote('Du pain entier.'), '6-8')).toContain('TEXT')
+  })
+
+  it('no longer allows whole grains (grain/grains entier(s)) in any form', () => {
+    for (const note of ['Laisser les grains entiers.', 'Un grain entier de riz.', 'GRAINS ENTIERS', 'Des grains entières']) {
+      expect(forbiddenWordsIn(note).length, note).toBeGreaterThan(0)
+    }
+    const withNote = (note: string) =>
+      recipe([{ foodId: 'carrot', gramsPerPortion: 80 }], { steps: [{ op: 'mixer', foodIds: ['carrot'], minutes: 5, note }] })
+    expect(run(withNote('Laisser les grains entiers.'), '6-8')).toContain('TEXT')
+    expect(forbiddenWordsIn('Du blé entier et du lait entier.')).toEqual([])
+  })
+
+  it('flags plurals, sweeteners, nuts and soy sauce, accents and case ignored', () => {
+    for (const [text, word] of [
+      ['Des sels de cuisine', 'sels'], ['Deux PIMENTS', 'piments'], ['Des poivres', 'poivres'], ['Des miels', 'miels'],
+      ['Un filet de sirop', 'sirop'], ['De la CASSONADE', 'cassonade'], ['Un peu d’agave', 'agave'], ['Du bouillon cube', 'bouillon'],
+      ['Des amandes', 'amandes'], ['Une AMANDE', 'amande'], ['Des noisettes', 'noisettes'], ['Une noisette', 'noisette'],
+      ['Des pistaches', 'pistaches'], ['Une pistache', 'pistache'], ['Noix de cajou', 'cajou'], ['De l’arachide', 'arachide'],
+      ['Des arachides', 'arachides'], ['Un trait de sauce soja', 'sauce soja'], ['Sauce SOJA', 'sauce soja'],
+    ] as const) {
+      expect(forbiddenWordsIn(text), text).toContain(word)
+    }
+  })
+
+  it('does not flag soy outside the phrase « sauce soja »', () => {
+    expect(forbiddenWordsIn('Du lait de soja')).toEqual([])
+    expect(forbiddenWordsIn('Des pousses de soja')).toEqual([])
+    expect(forbiddenWordsIn('Des graines de soja')).toEqual([])
+  })
+
+  it('does not flag the benign phrases of the allow-list, but still flags the bare word next to them', () => {
+    for (const text of [
+      'une noix de beurre', 'Une NOIX DE COCO', 'pas de sel', 'Pas de sucre', 'naturellement sucré', 'Naturellement sucrée', 'naturellement sucrés',
+      'sans sel ajouté', 'Sans sel ajouté.',
+    ]) {
+      expect(forbiddenWordsIn(text), text).toEqual([])
+    }
+    expect(forbiddenWordsIn('Une noix de beurre et des noix.')).toEqual(['noix'])
+    expect(forbiddenWordsIn('Pas de sel mais du sel.')).toEqual(['sel'])
   })
 
   it('forbiddenWordsIn reports the displayed form of each word once', () => {
