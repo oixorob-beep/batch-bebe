@@ -115,7 +115,7 @@ describe('reference data', () => {
 
   it('every table has a non-empty source and provisional true', () => {
     expect(DATA_STATUS.provisional).toBe(true)
-    for (const key of ['foods', 'pairings', 'portions', 'ages']) {
+    for (const key of ['foods', 'pairings', 'portions', 'ages', 'storage', 'protein']) {
       const t = DATA_STATUS.tables[key]
       expect(t, key).toBeDefined()
       expect(t.source, key).toMatch(/^https:\/\//)
