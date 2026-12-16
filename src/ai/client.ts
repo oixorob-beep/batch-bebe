@@ -3,13 +3,27 @@ import type { ZodType } from 'zod'
 
 export type AiErrorKind = 'no-key' | 'offline' | 'api'
 
-/** Erreur du client IA. Les messages sont en français et ne contiennent jamais la clé d'accès. */
+/** Statuts HTTP pour lesquels réessayer est inutile : clé refusée (401, 403) ou trop de demandes (429). */
+const FATAL_STATUSES = [401, 403, 429]
+
+/**
+ * Erreur du client IA. Les messages sont en français et ne contiennent jamais la clé d'accès.
+ * `fatal` : inutile de relancer un appel (pas de clé, hors connexion, clé refusée, limite atteinte).
+ * `reason: 'format'` : réponse du modèle illisible (pas de résultat d'outil, schéma non respecté) ; un nouvel
+ * essai est utile, ce n'est pas fatal.
+ */
 export class AiError extends Error {
   kind: AiErrorKind
-  constructor(kind: AiErrorKind, message: string, options?: { cause?: unknown }) {
-    super(message, options)
+  fatal: boolean
+  status?: number
+  reason?: 'format'
+  constructor(kind: AiErrorKind, message: string, options?: { cause?: unknown; status?: number; reason?: 'format' }) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined)
     this.name = 'AiError'
     this.kind = kind
+    if (options?.status !== undefined) this.status = options.status
+    if (options?.reason) this.reason = options.reason
+    this.fatal = kind === 'no-key' || kind === 'offline' || (options?.status !== undefined && FATAL_STATUSES.includes(options.status))
   }
 }
 
@@ -42,12 +56,15 @@ function toAiError(error: unknown): AiError {
   if (error instanceof Anthropic.APIError) {
     const status = error.status
     if (status === 401 || status === 403) {
-      return new AiError('api', `L'IA a refusé la demande (erreur ${status}) : la clé d'accès semble invalide.`, { cause: error })
+      return new AiError('api', `L'IA a refusé la demande (erreur ${status}) : la clé d'accès semble invalide.`, { cause: error, status })
     }
     if (status === 429) {
-      return new AiError('api', "Trop de demandes envoyées à l'IA (erreur 429). Réessayez dans un instant.", { cause: error })
+      return new AiError('api', "Trop de demandes envoyées à l'IA (erreur 429). Réessayez dans un instant.", { cause: error, status })
     }
-    return new AiError('api', `L'IA a renvoyé une erreur${status ? ` (erreur ${status})` : ''}.`, { cause: error })
+    return new AiError('api', `L'IA a renvoyé une erreur${status ? ` (erreur ${status})` : ''}.`, {
+      cause: error,
+      ...(status !== undefined && { status }),
+    })
   }
   if (error instanceof TypeError) {
     return new AiError('offline', "Impossible de joindre l'IA : vérifiez votre connexion Internet.", { cause: error })
@@ -96,11 +113,11 @@ export function createAiClient(opts: { apiKey: string | null; model: string; fet
 
       const block = message.content.find((b) => b.type === 'tool_use' && b.name === toolName)
       if (!block || block.type !== 'tool_use') {
-        throw new AiError('api', "La réponse de l'IA ne contient pas le résultat attendu.")
+        throw new AiError('api', "La réponse de l'IA ne contient pas le résultat attendu.", { reason: 'format' })
       }
       const parsed = schema.safeParse(block.input)
       if (!parsed.success) {
-        throw new AiError('api', "La réponse de l'IA n'a pas le format attendu.", { cause: parsed.error })
+        throw new AiError('api', "La réponse de l'IA n'a pas le format attendu.", { cause: parsed.error, reason: 'format' })
       }
       return parsed.data
     },

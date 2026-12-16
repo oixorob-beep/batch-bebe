@@ -20,6 +20,13 @@ const MAX_ATTEMPTS = 2
 /** Une même recette (même id) n'est jamais servie plus de deux fois dans la semaine. */
 const MAX_USES = 2
 
+/**
+ * Erreur fatale d'un générateur (pas de clé, hors connexion, clé refusée, trop de demandes) : détectée
+ * structurellement (`fatal === true`) pour ne pas dépendre du module IA. Elle interrompt toute la composition.
+ */
+const isFatalError = (e: unknown): boolean =>
+  typeof e === 'object' && e !== null && (e as { fatal?: unknown }).fatal === true
+
 /** Nombre maximal de raisons conservées dans l'erreur (les plus anciennes, sans doublon). */
 const MAX_REASONS = 12
 
@@ -315,11 +322,14 @@ async function fill(p: FillParams): Promise<FillResult> {
       ...fruits.flatMap((f, idx) => (f === null ? [{ kind: 'fruit' as const, idx }] : [])),
     ]
 
+    let fatal: { error: unknown } | null = null
+
     await runPool(tasks, GENERATION_CONCURRENCY, async ({ kind, idx }) => {
+      if (fatal) return
       const failedTitles: string[] = []
       const slot = kind === 'main' ? p.positions[idx].slot : 'fruit'
       try {
-        for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        for (let attempt = 0; attempt < MAX_ATTEMPTS && !fatal; attempt++) {
           // Ce qui manque, vu au moment de l'appel (plats posés + générations en cours).
           let preferTexture: Texture | undefined
           let preferProtein: FoodCategory | undefined
@@ -352,7 +362,13 @@ async function fill(p: FillParams): Promise<FillResult> {
           let recipe: Recipe
           try {
             recipe = await p.generator(request)
+            if (fatal) return
           } catch (error) {
+            if (isFatalError(error)) {
+              // Le premier échec fatal arrête tout : les autres tâches ne lancent plus d'appel.
+              fatal ??= { error }
+              return
+            }
             addReason(`${label(idx, kind)} : génération impossible (${error instanceof Error ? error.message : String(error)}).`)
             continue
           }
@@ -383,6 +399,9 @@ async function fill(p: FillParams): Promise<FillResult> {
         reservedProtein.delete(idx)
       }
     })
+
+    // Tous les workers sont terminés (aucun ne modifie plus l'état) : l'erreur fatale remonte telle quelle.
+    if (fatal) throw (fatal as { error: unknown }).error
   }
 
   for (const allowFrozen of [false, true]) {

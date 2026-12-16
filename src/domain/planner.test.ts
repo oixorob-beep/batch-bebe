@@ -637,3 +637,53 @@ describe('replaceMeal', () => {
     await expect(replaceMeal(week, -1, baseInput())).rejects.toBeInstanceOf(RangeError)
   })
 })
+
+describe('fatal generator errors', () => {
+  class FatalError extends Error {
+    fatal = true
+  }
+
+  it('composeWeek rejects with the very fatal error after at most GENERATION_CONCURRENCY calls, without a second pass', async () => {
+    const fatal = new FatalError('clé refusée')
+    let calls = 0
+    const generator: RecipeGenerator = async () => {
+      calls++
+      await new Promise((r) => setTimeout(r, 2))
+      throw fatal
+    }
+    const err = await composeWeek(baseInput({ generator })).catch((e: unknown) => e)
+    expect(err).toBe(fatal)
+    expect(calls).toBeLessThanOrEqual(GENERATION_CONCURRENCY)
+    const after = calls
+    await new Promise((r) => setTimeout(r, 30))
+    expect(calls).toBe(after) // no worker keeps calling the generator
+  })
+
+  it('replaceMeal rejects with the very fatal error and stops quickly', async () => {
+    const library = [...richLibrary(), ...richLibrary('alt')]
+    const input = baseInput({ library, rng: seeded(7) })
+    const week = await composeWeek(input)
+    const fatal = new FatalError('hors connexion')
+    let calls = 0
+    const generator: RecipeGenerator = async () => {
+      calls++
+      throw fatal
+    }
+    // History excludes the whole library: the generator is needed for the replacement.
+    const history = [...library.map((r) => r.id)]
+    const err = await replaceMeal(week, 3, { ...input, history, generator }).catch((e: unknown) => e)
+    expect(err).toBe(fatal)
+    expect(calls).toBeLessThanOrEqual(GENERATION_CONCURRENCY)
+  })
+
+  it('a non-fatal error is still retried and recorded', async () => {
+    let calls = 0
+    const generator: RecipeGenerator = async () => {
+      calls++
+      throw Object.assign(new Error('erreur serveur'), { fatal: false })
+    }
+    const err = await composeWeek(baseInput({ generator })).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(WeekIncompleteError)
+    expect(calls).toBeGreaterThan(GENERATION_CONCURRENCY)
+  })
+})

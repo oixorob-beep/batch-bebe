@@ -3,7 +3,7 @@ import { FOODS } from '@/data/foods'
 import { AGE_BANDS } from '@/domain/ages'
 import type { GenerationRequest } from '@/domain/planner'
 import type { ValidationContext } from '@/domain/validate'
-import { AiError, type AiClient } from './client'
+import { AiError, createAiClient, type AiClient } from './client'
 import {
   GenerationFailedError,
   RecipeDraft,
@@ -11,6 +11,7 @@ import {
   generateRecipe,
   makeGenerator,
 } from './generate'
+import { composeWeek, GENERATION_CONCURRENCY } from '@/domain/planner'
 
 type Draft = ReturnType<typeof RecipeDraft.parse>
 
@@ -231,5 +232,145 @@ describe('makeGenerator', () => {
     const recipe = await gen(req({ allowFrozen: true }))
     expect(recipe.origin).toBe('generee')
     expect(listedIds(ai.calls[ai.calls.length - 1].user)).toContain('courgette')
+  })
+})
+
+const RECIPE_TOOL = 'proposer_recette'
+
+describe('malformed answers', () => {
+  const formatError = () => new AiError('api', 'réponse illisible', { reason: 'format' })
+  const scripted = (steps: (Draft | AiError)[]) => {
+    const calls: { user: string }[] = []
+    let i = 0
+    const ai = {
+      callTool: (async (args: { user: string }) => {
+        calls.push({ user: args.user })
+        const step = steps[Math.min(i++, steps.length - 1)]
+        if (step instanceof AiError) throw step
+        return step
+      }) as AiClient['callTool'],
+    }
+    return { ai, calls }
+  }
+
+  it('retries inside generateRecipe after a format error and succeeds on the next valid draft', async () => {
+    const { ai, calls } = scripted([formatError(), goodDraft()])
+    const recipe = await generateRecipe(ai, req(), ctx)
+    expect(calls).toHaveLength(2)
+    expect(calls[1].user).toContain('réponse illisible (format invalide)')
+    expect(recipe.origin).toBe('generee')
+  })
+
+  it('throws GenerationFailedError after 3 malformed answers', async () => {
+    const { ai, calls } = scripted([formatError()])
+    const err = await generateRecipe(ai, req(), ctx).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(GenerationFailedError)
+    expect(calls).toHaveLength(3)
+  })
+
+  it('end to end: no tool_use block, then a zod-invalid input, then a valid draft', async () => {
+    const msg = (content: unknown[]) =>
+      new Response(
+        JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: 'x', content, stop_reason: 'tool_use', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    const tool = (input: unknown) => msg([{ type: 'tool_use', id: 't', name: RECIPE_TOOL, input }])
+    const answers = [msg([{ type: 'text', text: 'oups' }]), tool({ title: 3 }), tool(goodDraft())]
+    const fetchImpl = vi.fn().mockImplementation(async () => answers.shift())
+    const ai = createAiClient({ apiKey: 'sk-test', model: 'm', fetchImpl: fetchImpl as unknown as typeof fetch })
+    const recipe = await generateRecipe(ai, req(), ctx)
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    expect(recipe.title).toBe('Purée de carotte et poulet')
+  })
+
+  it('a fatal AiError still propagates at once', async () => {
+    const { ai, calls } = scripted([new AiError('api', 'clé invalide', { status: 401 })])
+    const err = await generateRecipe(ai, req(), ctx).catch((e: unknown) => e)
+    expect((err as AiError).fatal).toBe(true)
+    expect(calls).toHaveLength(1)
+  })
+})
+
+describe('AiError flags', () => {
+  it.each([
+    ['no-key', undefined, true],
+    ['offline', undefined, true],
+    ['api', 401, true],
+    ['api', 403, true],
+    ['api', 429, true],
+    ['api', 500, false],
+    ['api', undefined, false],
+  ] as const)('kind %s status %s -> fatal %s', (kind, status, fatal) => {
+    expect(new AiError(kind, 'm', { status }).fatal).toBe(fatal)
+  })
+})
+
+describe('makeGenerator latch', () => {
+  it('rethrows the same fatal error on later calls without touching the network', async () => {
+    const fetchImpl = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'x' } }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const ai = createAiClient({ apiKey: 'sk-test', model: 'm', fetchImpl: fetchImpl as unknown as typeof fetch })
+    const gen = makeGenerator(ai, base)
+    const first = await gen(req()).catch((e: unknown) => e)
+    expect(first).toBeInstanceOf(AiError)
+    expect((first as AiError).fatal).toBe(true)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const second = await gen(req({ slot: 'soir' })).catch((e: unknown) => e)
+    const third = await gen(req({ slot: 'fruit' })).catch((e: unknown) => e)
+    expect(second).toBe(first)
+    expect(third).toBe(first)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not latch a non-fatal error', async () => {
+    const callTool = vi.fn().mockRejectedValueOnce(new AiError('api', 'boom', { status: 500 })).mockResolvedValue(goodDraft())
+    const gen = makeGenerator({ callTool } as unknown as AiClient, base)
+    await expect(gen(req())).rejects.toBeInstanceOf(AiError)
+    await expect(gen(req())).resolves.toBeDefined()
+  })
+
+  it('composeWeek with a dead key stops within the concurrency window', async () => {
+    const callTool = vi.fn().mockRejectedValue(new AiError('api', 'clé invalide', { status: 401 }))
+    const gen = makeGenerator({ callTool } as unknown as AiClient, { band: '12-24', month: 12, foods: FOODS })
+    const err = await composeWeek({ mondayISO: '2026-12-14', band: '12-24', library: [], history: [], foods: FOODS, generator: gen }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(AiError)
+    expect(callTool.mock.calls.length).toBeLessThanOrEqual(GENERATION_CONCURRENCY)
+  })
+})
+
+describe('prompt follows the validation context', () => {
+  it('uses ctx.band and ctx.month, not req.band / req.month', () => {
+    const prompt = buildRecipePrompt(req({ band: '6-8', month: 1 }), { ...ctx, band: '12-24', month: 7 })
+    expect(prompt).toContain('12 à 24 mois')
+    expect(listedIds(prompt)).toContain('miel')
+    expect(listedIds(prompt)).toContain('tomate') // en saison en juillet
+  })
+
+  it('omits foods with an excluded allergen', () => {
+    const prompt = buildRecipePrompt(req(), { ...ctx, excludedAllergens: ['poisson', 'gluten'] })
+    const ids = listedIds(prompt)
+    expect(ids).not.toContain('cabillaud')
+    expect(ids).not.toContain('semoule')
+    expect(ids).toContain('poulet')
+  })
+
+  it('gives pairing info, age bounds and per-food wording', () => {
+    const prompt = buildRecipePrompt(req(), ctx)
+    expect(prompt).toContain('volaille + viande-rouge')
+    expect(prompt).toContain('fruit-doux')
+    expect(prompt).toContain('minAgeMonths doit être au plus 6')
+    expect(prompt).toContain('maxAgeMonths au moins 8')
+    expect(prompt).toContain('PAR ALIMENT')
+  })
+
+  it('shows the previous draft title and ingredients on retry', async () => {
+    const ai = fakeAi([badDraft(), goodDraft()])
+    await generateRecipe(ai, req(), ctx)
+    expect(ai.calls[1].user).toContain('Purée de carotte et poulet')
+    expect(ai.calls[1].user).toContain('inconnu (50 g)')
   })
 })

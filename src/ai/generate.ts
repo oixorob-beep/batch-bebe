@@ -1,11 +1,12 @@
 import { z } from 'zod'
+import { PAIRINGS } from '@/data/pairings'
 import { PORTION_RANGES, PROTEIN_DAILY_CAP_G } from '@/data/portions'
 import { AGE_BANDS } from '@/domain/ages'
 import type { GenerationRequest, RecipeGenerator } from '@/domain/planner'
 import { isFrozenSubstitute, isInSeason } from '@/domain/season'
 import type { AgeBandId, Food, Operation, Recipe, Texture } from '@/domain/types'
 import { validateRecipe, type ValidationContext, type Violation } from '@/domain/validate'
-import type { AiClient } from './client'
+import { AiError, type AiClient } from './client'
 
 // --- Schéma du brouillon ----------------------------------------------------------------------
 
@@ -71,8 +72,8 @@ function recipeJsonSchema(): object {
 
 // --- Erreurs ----------------------------------------------------------------------------------
 
-/** Violation de contrôle ; `NOT_FREEZABLE` s'ajoute aux codes de `validateRecipe`. */
-export type GenerationIssue = Omit<Violation, 'code'> & { code: Violation['code'] | 'NOT_FREEZABLE' }
+/** Violation de contrôle ; `NOT_FREEZABLE` et `UNREADABLE` s'ajoutent aux codes de `validateRecipe`. */
+export type GenerationIssue = Omit<Violation, 'code'> & { code: Violation['code'] | 'NOT_FREEZABLE' | 'UNREADABLE' }
 
 export class GenerationFailedError extends Error {
   violations: GenerationIssue[]
@@ -100,14 +101,30 @@ const SLOT_TEXT: Record<GenerationRequest['slot'], string> = {
   fruit: 'dessert : une compote ou un fruit seul.',
 }
 
-const allowedFoods = (req: GenerationRequest, ctx: ValidationContext): { food: Food; frozen: boolean }[] =>
-  ctx.foods.flatMap((food): { food: Food; frozen: boolean }[] => {
+/** Aliments permis : mêmes critères que `validateRecipe` (tranche, mois, surgelé et allergènes du contexte). */
+const allowedFoods = (ctx: ValidationContext, allowFrozen: boolean): { food: Food; frozen: boolean }[] => {
+  const excluded = new Set(ctx.excludedAllergens ?? [])
+  return ctx.foods.flatMap((food): { food: Food; frozen: boolean }[] => {
     if (food.neverAdded) return []
-    if (food.minAgeMonths > AGE_BANDS[req.band].minMonths) return []
-    if (isInSeason(food, req.month)) return [{ food, frozen: false }]
-    if (req.allowFrozen && isFrozenSubstitute(food, req.month)) return [{ food, frozen: true }]
+    if (food.minAgeMonths > AGE_BANDS[ctx.band].minMonths) return []
+    if (food.allergens.some((a) => excluded.has(a))) return []
+    if (isInSeason(food, ctx.month)) return [{ food, frozen: false }]
+    if (allowFrozen && isFrozenSubstitute(food, ctx.month)) return [{ food, frozen: true }]
     return []
   })
+}
+
+const PAIRING_RULES = (): string[] => {
+  const [salty, fruits] = PAIRINGS.groups ?? []
+  const lines = ['Associations de familles de goûts (dernière colonne de la liste) :']
+  if (PAIRINGS.forbidden.length > 0) {
+    lines.push(`- Ne jamais mélanger dans un même plat : ${PAIRINGS.forbidden.map(([a, b]) => `${a} + ${b}`).join(' ; ')}.`)
+  }
+  if (salty) lines.push(`- Plat salé : mélange des familles de ce groupe, hors paires interdites : ${salty.join(', ')}.`)
+  if (fruits) lines.push(`- Compote ou fruits : familles de ce groupe seulement : ${fruits.join(', ')} (jamais de fruit avec viande ou poisson).`)
+  lines.push('- Matières grasses, herbes et épices : en petite quantité avec le groupe salé ; sucrant : seulement avec laitier ou fruits.')
+  return lines
+}
 
 /**
  * Invite utilisateur : uniquement les aliments permis pour la tranche d'âge et le mois (jamais un aliment
@@ -118,37 +135,43 @@ export function buildRecipePrompt(
   req: GenerationRequest,
   ctx: ValidationContext,
   previousViolations: GenerationIssue[] = [],
+  previousDraft?: Pick<RecipeDraft, 'title' | 'ingredients'>,
 ): string {
-  const band = AGE_BANDS[req.band]
-  const ranges = PORTION_RANGES[req.band]
+  // Tranche et mois : ceux du contexte de validation, pour que l'invite reflète exactement le contrôle.
+  const bandId = ctx.band
+  const band = AGE_BANDS[bandId]
+  const ranges = PORTION_RANGES[bandId]
   const lines: string[] = []
 
-  lines.push(`Propose une recette pour un enfant de la tranche d'âge ${band.label} (clé « ${req.band} »).`)
+  lines.push(`Propose une recette pour un enfant de la tranche d'âge ${band.label} (clé « ${bandId} »).`)
   lines.push(`Créneau : ${SLOT_TEXT[req.slot]} Renseigne mealSlot : « ${req.slot} ».`)
-  lines.push(`Mois de la semaine : ${req.month} (légumes et fruits de saison, France métropolitaine).`)
+  lines.push(`Mois de la semaine : ${ctx.month} (légumes et fruits de saison, France métropolitaine).`)
   lines.push('')
 
   lines.push('Textures :')
   lines.push(`- Textures autorisées pour cette tranche : ${band.textures.join(', ')}.`)
-  lines.push(`- Le champ textures doit contenir une entrée pour la tranche « ${req.band} », avec l'une de ces textures.`)
+  lines.push(`- Le champ textures doit contenir une entrée pour la tranche « ${bandId} », avec l'une de ces textures.`)
   if (req.preferTexture) {
-    lines.push(`- Préférence : texture « ${req.preferTexture} » pour la tranche « ${req.band} » si elle est autorisée.`)
+    lines.push(`- Préférence : texture « ${req.preferTexture} » pour la tranche « ${bandId} » si elle est autorisée.`)
   }
   lines.push('')
 
   lines.push(
-    'Quantités, en grammes par portion et par REPAS (maximum pour UNE portion d\'un repas ; ce sont des plafonds par repas, pas par jour) :',
+    "Quantités, en grammes PAR ALIMENT et par REPAS (pour UNE portion d'un repas ; ce sont des fourchettes par aliment et par repas, pas par jour ; un aliment répété est cumulé) :",
   )
   for (const [category, range] of Object.entries(ranges)) {
     lines.push(`- ${category} : ${range.minG} à ${range.maxG} g`)
   }
-  const cap = PROTEIN_DAILY_CAP_G[req.band]
+  const cap = PROTEIN_DAILY_CAP_G[bandId]
   lines.push(
     `Protéines animales (viande + poisson + oeuf) : ${cap} g par jour au total, avec deux repas par jour ; la recette ne doit donc pas dépasser la moitié de ce plafond.`,
   )
   if (req.preferProtein) {
     lines.push(`Préférence de protéine : ${req.preferProtein}, si c'est pertinent pour ce plat.`)
   }
+  lines.push(
+    `Âges : minAgeMonths doit être au plus ${band.minMonths} et maxAgeMonths au moins ${band.maxMonths} (la recette convient à toute la tranche).`,
+  )
   lines.push('')
 
   lines.push('Règles de sécurité :')
@@ -171,7 +194,10 @@ export function buildRecipePrompt(
     lines.push('')
   }
 
-  const foods = allowedFoods(req, ctx)
+  lines.push(...PAIRING_RULES())
+  lines.push('')
+
+  const foods = allowedFoods(ctx, req.allowFrozen)
   lines.push(
     `Aliments autorisés, un par ligne : id | nom | catégorie | famille de goûts${
       foods.some((f) => f.frozen) ? ' (« surgelé nature » : hors saison, à acheter surgelé)' : ''
@@ -183,6 +209,13 @@ export function buildRecipePrompt(
 
   if (previousViolations.length > 0) {
     lines.push('')
+    if (previousDraft) {
+      lines.push(
+        `Ta proposition précédente : « ${previousDraft.title} » avec ${previousDraft.ingredients
+          .map((i) => `${i.foodId} (${i.gramsPerPortion} g)`)
+          .join(', ')}.`,
+      )
+    }
     lines.push('Ta proposition précédente a été refusée pour les raisons suivantes ; corrige-les :')
     for (const v of previousViolations) lines.push(`- ${v.code} : ${v.message}`)
   }
@@ -220,15 +253,28 @@ export async function generateRecipe(
 ): Promise<Recipe> {
   const jsonSchema = recipeJsonSchema()
   let violations: GenerationIssue[] = []
+  let previousDraft: RecipeDraft | undefined
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const draft = await ai.callTool({
-      system: SYSTEM_PROMPT,
-      user: buildRecipePrompt(req, ctx, violations),
-      toolName: RECIPE_TOOL_NAME,
-      jsonSchema,
-      schema: RecipeDraft,
-    })
+    let draft: RecipeDraft
+    try {
+      draft = await ai.callTool({
+        system: SYSTEM_PROMPT,
+        user: buildRecipePrompt(req, ctx, violations, previousDraft),
+        toolName: RECIPE_TOOL_NAME,
+        jsonSchema,
+        schema: RecipeDraft,
+      })
+    } catch (error) {
+      // Réponse illisible du modèle : un essai perdu, comme un brouillon invalide.
+      if (error instanceof AiError && error.reason === 'format') {
+        violations = [{ code: 'UNREADABLE', message: 'réponse illisible (format invalide) : utilise l\'outil avec le schéma demandé.' }]
+        previousDraft = undefined
+        continue
+      }
+      throw error
+    }
+    previousDraft = draft
     const recipe = toRecipe(draft, req)
     violations = validateRecipe(recipe, ctx)
     if (req.mustBeFreezable && !recipe.freezable) {
@@ -242,6 +288,19 @@ export async function generateRecipe(
   throw new GenerationFailedError(violations, maxAttempts)
 }
 
+/**
+ * Générateur du planificateur. La première erreur fatale du client (pas de clé, hors connexion, clé refusée,
+ * limite atteinte) est mémorisée et relancée telle quelle à chaque appel suivant, sans aucun appel réseau.
+ */
 export function makeGenerator(ai: AiClient, base: Omit<ValidationContext, 'allowFrozen'>): RecipeGenerator {
-  return (req) => generateRecipe(ai, req, { ...base, allowFrozen: req.allowFrozen })
+  let latched: AiError | null = null
+  return async (req) => {
+    if (latched) throw latched
+    try {
+      return await generateRecipe(ai, req, { ...base, allowFrozen: req.allowFrozen })
+    } catch (error) {
+      if (error instanceof AiError && error.fatal) latched ??= error
+      throw error
+    }
+  }
 }
