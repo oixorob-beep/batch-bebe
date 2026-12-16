@@ -208,9 +208,12 @@ describe('SettingsScreen: intelligence artificielle', () => {
     const { db, user } = await setup()
     const input = field("Clé d'accès à l'IA")
     expect(input).toHaveAttribute('type', 'password')
-    expect(input).toHaveAttribute('autocomplete', 'off')
+    expect(input).toHaveAttribute('autocomplete', 'new-password')
 
     await user.type(input, API_KEY)
+    await user.tab() // vers le bouton d'affichage : pas encore enregistré, la saisie reste
+    expect(input).toHaveValue(API_KEY)
+    expect((await db.settings.get()).apiKey).toBeNull()
     await user.tab()
 
     await waitFor(async () => expect((await db.settings.get()).apiKey).toBe(API_KEY))
@@ -227,8 +230,7 @@ describe('SettingsScreen: intelligence artificielle', () => {
 
   it('trims the api key', async () => {
     const { db, user } = await setup()
-    await user.type(field("Clé d'accès à l'IA"), `  ${API_KEY}  `)
-    await user.tab()
+    await user.type(field("Clé d'accès à l'IA"), `  ${API_KEY}  {Enter}`)
     await waitFor(async () => expect((await db.settings.get()).apiKey).toBe(API_KEY))
   })
 
@@ -276,14 +278,23 @@ describe('SettingsScreen: intelligence artificielle', () => {
     expect(screen.queryByRole('button', { name: 'Supprimer la clé' })).not.toBeInTheDocument()
   })
 
-  it('removes the api key when the field is cleared', async () => {
+  it('keeps the api key when the field is emptied or whitespace-only (only Supprimer removes it)', async () => {
     const { db, user } = await setup({ settings: { apiKey: API_KEY } })
     await screen.findByText('Clé enregistrée')
     const input = field("Clé d'accès à l'IA")
+
     await user.type(input, 'x')
     await user.clear(input)
     await user.tab()
-    await waitFor(async () => expect((await db.settings.get()).apiKey).toBeNull())
+    await user.tab()
+    expect((await db.settings.get()).apiKey).toBe(API_KEY)
+    expect(input).toHaveValue('')
+    expect(within(section('Intelligence artificielle')).getByRole('status')).toBeEmptyDOMElement()
+
+    await user.type(input, '   {Enter}')
+    expect((await db.settings.get()).apiKey).toBe(API_KEY)
+    expect(within(section('Intelligence artificielle')).getByRole('status')).toBeEmptyDOMElement()
+    expect(screen.getByText('Clé enregistrée')).toBeInTheDocument()
   })
 
   it('keeps the saved api key when the field is only focused and left', async () => {
@@ -387,8 +398,8 @@ describe('SettingsScreen: relais d\'import', () => {
     const { db, user } = await setup()
     const input = field('Jeton du relais')
     expect(input).toHaveAttribute('type', 'password')
-    expect(input).toHaveAttribute('autocomplete', 'off')
 
+    expect(input).toHaveAttribute('autocomplete', 'new-password')
     await user.type(input, TOKEN)
     const toggle = screen.getByRole('button', { name: 'Afficher le jeton du relais' })
     await user.click(toggle)
@@ -396,6 +407,9 @@ describe('SettingsScreen: relais d\'import', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'true')
     await user.click(toggle)
     expect(input).toHaveAttribute('type', 'password')
+    await user.tab() // vers le bouton d'affichage
+    expect((await db.settings.get()).relayToken).toBeNull()
+    expect(input).toHaveValue(TOKEN)
     await user.tab()
 
     await waitFor(async () => expect((await db.settings.get()).relayToken).toBe(TOKEN))
@@ -411,10 +425,24 @@ describe('SettingsScreen: relais d\'import', () => {
     await waitFor(async () => expect((await db.settings.get()).relayToken).toBeNull())
   })
 
+  it('keeps the relay token when the field is emptied or whitespace-only', async () => {
+    const { db, user } = await setup({ settings: { relayToken: TOKEN } })
+    await screen.findByText('Jeton enregistré')
+    const input = field('Jeton du relais')
+    await user.type(input, 'x')
+    await user.clear(input)
+    await user.tab()
+    await user.tab()
+    await user.type(input, '   {Enter}')
+    expect((await db.settings.get()).relayToken).toBe(TOKEN)
+    expect(screen.getByText('Jeton enregistré')).toBeInTheDocument()
+    expect(within(section("Relais d'import")).getByRole('status')).toBeEmptyDOMElement()
+  })
+
   it('shows the help texts', async () => {
     await setup()
     const relay = within(section("Relais d'import"))
-    expect(relay.getByText("La clé reste sur cet appareil et n'est jamais incluse dans la sauvegarde.")).toBeInTheDocument()
+    expect(relay.getByText("Le jeton reste sur cet appareil et n'est jamais inclus dans la sauvegarde.")).toBeInTheDocument()
     expect(relay.getByText("Voir relay/README.md pour l'installer.")).toBeInTheDocument()
   })
 })
@@ -513,6 +541,24 @@ describe('SettingsScreen: sauvegarde', () => {
   it('the file input accepts json only', async () => {
     await setup()
     expect(screen.getByLabelText('Fichier de sauvegarde')).toHaveAttribute('accept', 'application/json,.json')
+  })
+
+  it('refuses a backup file larger than 20 MB before reading it', async () => {
+    const { db, user } = await setup({ seed: seedLibrary })
+    const before = await snapshot(db)
+    const big = new File(['{}'], 'enorme.json', { type: 'application/json' })
+    Object.defineProperty(big, 'size', { value: 20 * 1024 * 1024 + 1 })
+    const read = vi.spyOn(big, 'text')
+
+    await pickFile(user, big)
+
+    expect(await within(section('Sauvegarde')).findByRole('alert')).toHaveTextContent(
+      'Ce fichier est trop volumineux pour être une sauvegarde.',
+    )
+    expect(read).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(await snapshot(db)).toEqual(before)
+    expect(screen.getByLabelText('Fichier de sauvegarde')).toHaveValue('')
   })
 
   it('importing an invalid backup shows an error and keeps data', async () => {

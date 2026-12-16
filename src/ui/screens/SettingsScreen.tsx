@@ -49,6 +49,10 @@ const isBandId = (value: string): value is AgeBandId => value in AGE_BANDS
 const SAVED = 'Enregistré'
 const SAVE_FAILED = "Impossible d'enregistrer ce réglage."
 const KEY_HELP = "La clé reste sur cet appareil et n'est jamais incluse dans la sauvegarde."
+const TOKEN_HELP = "Le jeton reste sur cet appareil et n'est jamais inclus dans la sauvegarde."
+/** Taille maximale d'un fichier de sauvegarde accepté (lu en mémoire). */
+const MAX_BACKUP_BYTES = 20 * 1024 * 1024
+const BACKUP_TOO_BIG = 'Ce fichier est trop volumineux pour être une sauvegarde.'
 const RELAY_ADDRESS_ERROR =
   "L'adresse du relais doit commencer par https:// (ou http://localhost pour un essai sur cet ordinateur)."
 const RELAY_MISSING = "Ajoutez l'adresse du relais ci-dessus."
@@ -214,7 +218,8 @@ function SettingField({
   async function commit() {
     if (draft === null) return
     const value = draft.trim()
-    if (secret ? value === '' && !secret.isSet : value === savedValue) {
+    // Un secret vidé ou réduit à des espaces est une annulation : seul le bouton « Supprimer » l'efface.
+    if (secret ? value === '' : value === savedValue) {
       setDraft(null)
       setError(null)
       return
@@ -229,12 +234,18 @@ function SettingField({
       <label htmlFor={id} className={LABEL}>
         {label}
       </label>
-      <div className="flex items-center gap-2">
+      <div
+        className="flex items-center gap-2"
+        onBlur={(e) => {
+          // Passer du champ au bouton d'affichage n'est pas une sortie : la saisie n'est enregistrée qu'en quittant l'ensemble.
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) void commit()
+        }}
+      >
         <Input
           id={id}
           type={secret && !reveal ? 'password' : type}
           value={shown}
-          autoComplete="off"
+          autoComplete={secret ? 'new-password' : 'off'}
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
@@ -242,7 +253,6 @@ function SettingField({
           aria-invalid={error ? true : undefined}
           aria-describedby={cn(hint && hintId, error && errorId) || undefined}
           className={FIELD}
-          onBlur={() => void commit()}
           onChange={(e) => {
             setDraft(e.target.value)
             setError(null)
@@ -494,6 +504,10 @@ export function SettingsScreen() {
     if (!file) return
     setBackupStatus('')
     setBackupError(null)
+    if (file.size > MAX_BACKUP_BYTES) {
+      setBackupError(BACKUP_TOO_BIG)
+      return
+    }
     try {
       setPendingBackup(await readFileText(file))
     } catch {
@@ -602,7 +616,7 @@ export function SettingsScreen() {
             showLabel: 'Afficher le jeton du relais',
             removeLabel: 'Supprimer le jeton',
           }}
-          hint={KEY_HELP}
+          hint={TOKEN_HELP}
           onEdit={() => setRelayStatus('')}
           onSave={(value) => save({ relayToken: value === '' ? null : value }, setRelayStatus)}
         />
