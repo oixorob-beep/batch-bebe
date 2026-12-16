@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Food, Recipe } from './types'
 import type { Pairings } from '../data/pairings'
-import { areFamiliesCompatible, validateRecipe, type ValidationContext } from './validate'
+import { PORTION_RANGES } from '../data/portions'
+import { areFamiliesCompatible, forbiddenWordsIn, validateRecipe, type ValidationContext } from './validate'
 
 const mk = (over: Partial<Food> & Pick<Food, 'id'>): Food => ({
   name: over.id,
@@ -49,7 +50,8 @@ const recipe = (
   portions: 4,
   textures: { '6-8': 'lisse', '9-12': 'ecrase', '12-24': 'morceaux', '24-36': 'morceaux' },
   freezable: true,
-  steps: [],
+  // Une étape « mixer » : les textures lisse et écrasé de l'aide l'exigent (TEXTURE_STEP).
+  steps: [{ op: 'mixer', foodIds: [], minutes: 5, note: 'Mixer.' }],
   ...over,
 })
 
@@ -91,7 +93,7 @@ describe('validateRecipe', () => {
   })
 
   it('accepts same-family pairs and symmetric compatible pairs', () => {
-    expect(codes(recipe([{ foodId: 'apple', gramsPerPortion: 60 }, { foodId: 'pear', gramsPerPortion: 60 }]))).toEqual([])
+    expect(codes(recipe([{ foodId: 'apple', gramsPerPortion: 40 }, { foodId: 'pear', gramsPerPortion: 40 }]))).toEqual([])
     // carrot (racine) lists potato's family; potato's family lists racine: symmetric either way
     expect(codes(recipe([{ foodId: 'potato', gramsPerPortion: 40 }, { foodId: 'carrot', gramsPerPortion: 80 }]))).toEqual([])
   })
@@ -149,7 +151,34 @@ describe('validateRecipe', () => {
   })
 
   it('skips quantity for categories without a range', () => {
-    expect(codes(recipe([{ foodId: 'chocolate', gramsPerPortion: 900 }]))).not.toContain('QUANTITY')
+    const ranges = PORTION_RANGES['6-8']
+    const saved = ranges.autre
+    delete ranges.autre
+    try {
+      expect(codes(recipe([{ foodId: 'chocolate', gramsPerPortion: 900 }]))).not.toContain('QUANTITY')
+    } finally {
+      ranges.autre = saved
+    }
+  })
+
+  it('checks the autre category against its provisional range', () => {
+    expect(codes(recipe([{ foodId: 'chocolate', gramsPerPortion: 900 }]))).toContain('QUANTITY')
+    expect(codes(recipe([{ foodId: 'chocolate', gramsPerPortion: 5 }]))).not.toContain('QUANTITY')
+  })
+
+  it('sums quantities per CATEGORY, not per food', () => {
+    const veg = (id: string) => mk({ id, flavorFamily: 'legume-doux' })
+    const foods = [...FOODS, veg('v1'), veg('v2'), veg('v3')]
+    const r = recipe([
+      { foodId: 'v1', gramsPerPortion: 150 },
+      { foodId: 'v2', gramsPerPortion: 150 },
+      { foodId: 'v3', gramsPerPortion: 150 },
+    ])
+    const v = validateRecipe(r, ctx({ foods }))
+    expect(v.filter((x) => x.code === 'QUANTITY')).toHaveLength(1)
+    expect(v.find((x) => x.code === 'QUANTITY')?.message).toContain('450')
+    // two small vegetables whose total is in range pass, although each is below the per-food minimum
+    expect(codes(recipe([{ foodId: 'v1', gramsPerPortion: 20 }, { foodId: 'v2', gramsPerPortion: 20 }]), ctx({ foods }))).not.toContain('QUANTITY')
   })
 
   it('rejects a texture not allowed for the band', () => {
@@ -256,5 +285,85 @@ describe('areFamiliesCompatible (injected data)', () => {
     expect(areFamiliesCompatible('e', 'd', data)).toBe(false)
     const grouped: Pairings = { compatible: {}, forbidden: [['g1', 'g2']], groups: [['g1', 'g2']] }
     expect(areFamiliesCompatible('g2', 'g1', grouped)).toBe(false)
+  })
+})
+
+describe('validateRecipe: choking, declared texture and free text', () => {
+  const grape = mk({ id: 'grape', category: 'fruit', flavorFamily: 'fruit-doux', chokingRisk: 'rond' })
+  const date = mk({ id: 'date', category: 'fruit', flavorFamily: 'fruit-doux', chokingRisk: 'sec' })
+  const rawApple = mk({ id: 'raw-apple', category: 'fruit', flavorFamily: 'fruit-doux', chokingRisk: 'dur-cru' })
+  const foods = [...FOODS, grape, date, rawApple]
+  const step = (op: Recipe['steps'][number]['op'], foodIds: string[] = []) => ({ op, foodIds, minutes: 5, note: 'Étape.' })
+  const run = (r: Recipe, band: ValidationContext['band'] = '12-24') => validateRecipe(r, ctx({ band, foods })).map((v) => v.code)
+  const fruit = (id: string, g: number) => [{ foodId: id, gramsPerPortion: g }]
+
+  it('refuses round and dry foods in pieces, accepts them mashed or smooth', () => {
+    const pieces = (id: string) => recipe(fruit(id, 60), { mealSlot: 'fruit', steps: [step('preparer', [id])] })
+    expect(run(pieces('grape'))).toContain('CHOKING')
+    expect(run(pieces('date'))).toContain('CHOKING')
+    const mashed = recipe(fruit('grape', 60), { mealSlot: 'fruit', textures: { '12-24': 'ecrase' }, steps: [step('ecraser', ['grape'])] })
+    expect(run(mashed)).toEqual([])
+    const smooth = recipe(fruit('date', 60), { mealSlot: 'fruit', textures: { '9-12': 'lisse' }, steps: [step('mixer', ['date'])] })
+    expect(run(smooth, '9-12')).toEqual([])
+  })
+
+  it('requires a cooking step citing a hard raw food served in pieces', () => {
+    const raw = recipe(fruit('raw-apple', 60), { mealSlot: 'fruit', steps: [step('preparer', ['raw-apple'])] })
+    expect(run(raw)).toContain('CHOKING')
+    for (const op of ['vapeur', 'four', 'casserole', 'poele'] as const) {
+      const cooked = recipe(fruit('raw-apple', 60), { mealSlot: 'fruit', steps: [step('preparer', ['raw-apple']), step(op, ['raw-apple'])] })
+      expect(run(cooked), op).toEqual([])
+    }
+    // a cooking step that does not cite the food is not enough
+    const other = recipe(fruit('raw-apple', 60), { mealSlot: 'fruit', steps: [step('vapeur', ['carrot'])] })
+    expect(run(other)).toContain('CHOKING')
+  })
+
+  it('does not require cooking for a hard raw food when the texture is smooth', () => {
+    const r = recipe(fruit('raw-apple', 60), { mealSlot: 'fruit', textures: { '6-8': 'lisse' }, steps: [step('mixer', ['raw-apple'])] })
+    expect(run(r, '6-8')).not.toContain('CHOKING')
+  })
+
+  it('requires a mixer step for lisse and a mixer or ecraser step for ecrase', () => {
+    const lisse = (steps: Recipe['steps']) => recipe([{ foodId: 'carrot', gramsPerPortion: 80 }], { textures: { '6-8': 'lisse' }, steps })
+    expect(run(lisse([step('vapeur', ['carrot'])]), '6-8')).toContain('TEXTURE_STEP')
+    expect(run(lisse([step('ecraser', ['carrot'])]), '6-8')).toContain('TEXTURE_STEP')
+    expect(run(lisse([step('mixer', ['carrot'])]), '6-8')).toEqual([])
+    const ecrase = (steps: Recipe['steps']) => recipe([{ foodId: 'carrot', gramsPerPortion: 80 }], { textures: { '9-12': 'ecrase' }, steps })
+    expect(run(ecrase([step('vapeur', ['carrot'])]), '9-12')).toContain('TEXTURE_STEP')
+    expect(run(ecrase([step('ecraser', ['carrot'])]), '9-12')).toEqual([])
+    expect(run(ecrase([step('mixer', ['carrot'])]), '9-12')).toEqual([])
+  })
+
+  it('rejects forbidden words in the title and in step notes, with accents and case ignored', () => {
+    const withNote = (note: string, title = 'Purée') =>
+      recipe([{ foodId: 'carrot', gramsPerPortion: 80 }], { title, steps: [{ op: 'mixer', foodIds: [], minutes: 5, note }] })
+    expect(run(withNote('Saler légèrement.'), '6-8')).toContain('TEXT')
+    expect(run(withNote('Servir les raisins entiers.'), '6-8')).toContain('TEXT')
+    expect(run(withNote('Ajouter une cuillère de SUCRE'), '6-8')).toContain('TEXT')
+    expect(run(withNote('Un filet de Miel.'), '6-8')).toContain('TEXT')
+    expect(run(withNote('Plat salé et épicé au piment'), '6-8')).toContain('TEXT')
+    expect(run(withNote('Bien mixer', 'Purée sucrée'), '6-8')).toContain('TEXT')
+    expect(run(withNote('Bien mixer', 'Carottes à la NOIX'), '6-8')).toContain('TEXT')
+    expect(run(withNote('Poivrer à la fin.'), '6-8')).toContain('TEXT')
+  })
+
+  it('accepts the narrow allow-list and ordinary text', () => {
+    const withNote = (note: string) =>
+      recipe([{ foodId: 'carrot', gramsPerPortion: 80 }], { steps: [{ op: 'mixer', foodIds: [], minutes: 5, note }] })
+    for (const note of [
+      'Cuire sans sel.', 'Sans Sucre ajouté.', 'sans miel', 'sans poivre', 'Avec du lait entier.',
+      'Du blé entier cuit.', 'Des grains entiers de riz.', 'Cuire sans sel ni sucre.',
+      'Mixer les carottes avec de l’eau de cuisson.', 'Le sélecteur est sensé.',
+    ]) {
+      expect(run(withNote(note), '6-8'), note).not.toContain('TEXT')
+    }
+    expect(run(withNote('Du pain entier.'), '6-8')).toContain('TEXT')
+  })
+
+  it('forbiddenWordsIn reports the displayed form of each word once', () => {
+    expect(forbiddenWordsIn('SALÉE, salée et sale')).toEqual(['salée', 'salé'])
+    expect(forbiddenWordsIn('Entière  ou ENTIERS')).toEqual(['entière', 'entiers'])
+    expect(forbiddenWordsIn('')).toEqual([])
   })
 })

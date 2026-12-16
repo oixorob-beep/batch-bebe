@@ -82,7 +82,7 @@ const UNMAPPED_DRAFT = draft({
 const VIOLATION_DRAFT = draft({
   sourceIngredients: [
     { text: '1 kg de carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 900, isSeasoning: false },
-    { text: 'miel', foodId: 'miel', closestFoodId: null, gramsPerPortion: 5, isSeasoning: false },
+    { text: 'crevettes', foodId: 'crevette', closestFoodId: null, gramsPerPortion: 5, isSeasoning: false },
   ],
 })
 

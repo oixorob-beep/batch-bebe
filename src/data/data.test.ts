@@ -136,4 +136,36 @@ describe('reference data', () => {
       }
     }
   })
+
+  it('choking-risk tags: rond / dur-cru / sec on the provisional lists, nothing else', () => {
+    const byRisk = (risk: string) => FOODS.filter((f) => f.chokingRisk === risk).map((f) => f.id)
+    expect(byRisk('rond')).toEqual(
+      expect.arrayContaining(['raisin', 'cerise', 'myrtille', 'mirabelle', 'mais-doux', 'pois-chiche', 'haricot-rouge', 'grenade', 'radis']),
+    )
+    expect(byRisk('dur-cru')).toEqual(
+      expect.arrayContaining(['pomme', 'poire', 'carotte', 'celeri-branche', 'concombre', 'chou-vert', 'fenouil']),
+    )
+    expect(byRisk('sec')).toEqual(expect.arrayContaining(['datte', 'pruneau', 'abricot-sec', 'chataigne']))
+    for (const f of FOODS) expect([undefined, 'rond', 'dur-cru', 'sec'], f.id).toContain(f.chokingRisk)
+  })
+
+  it('garlic and shallot are herbe-epice (still allium); honey is never added', () => {
+    for (const id of ['ail', 'echalote']) {
+      const f = FOODS.find((x) => x.id === id)!
+      expect(f.category).toBe('herbe-epice')
+      expect(f.flavorFamily).toBe('allium')
+    }
+    expect(FOODS.find((f) => f.id === 'miel')?.neverAdded).toBe(true)
+  })
+
+  it('every food category has a portion range in every band (herbe-epice and autre included)', () => {
+    const categories = new Set(FOODS.map((f) => f.category))
+    for (const band of BANDS) {
+      for (const category of categories) {
+        expect(PORTION_RANGES[band][category], `${band}/${category}`).toBeDefined()
+      }
+      expect(PORTION_RANGES[band]['herbe-epice']).toEqual({ minG: 0.1, maxG: 5 })
+      expect(PORTION_RANGES[band].autre).toEqual({ minG: 1, maxG: 15 })
+    }
+  })
 })

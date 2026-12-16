@@ -32,6 +32,8 @@ export const PROTEIN_DAILY_CAP_G: Record<AgeBandId, number> = {
  *  - laitier : le repère officiel est journalier (500 à 800 ml de lait et équivalents à 12-23 mois, un yaourt
  *    ou 15 g de gruyère valent environ 100 à 120 ml de lait). Les valeurs ici sont des PORTIONS d'un produit
  *    laitier (un yaourt, un peu de fromage), pas une répartition du chiffre journalier : ce sont des estimations.
+ * Les quantités sont cumulées PAR CATÉGORIE (somme des grammes de tous les aliments de la catégorie dans le plat)
+ * avant d'être comparées à la fourchette. herbe-epice et autre : fourchettes provisoires (à confirmer).
  * Toute valeur qui ne vient pas directement de ces repères est marquée `// à confirmer`.
  * Table provisional: true (voir DATA_STATUS).
  */
@@ -49,6 +51,8 @@ export const PORTION_RANGES: Record<
     legumineuse: { minG: 10, maxG: 40 }, // à confirmer
     laitier: { minG: 30, maxG: 125 }, // à confirmer
     'matiere-grasse': { minG: 2, maxG: 5 }, // 1 c. à café
+    'herbe-epice': { minG: 0.1, maxG: 5 }, // à confirmer (herbes et épices en petite quantité)
+    autre: { minG: 1, maxG: 15 }, // à confirmer (farine, purées d'oléagineux, moutarde...)
   },
   '9-12': {
     legume: { minG: 50, maxG: 150 },
@@ -60,6 +64,8 @@ export const PORTION_RANGES: Record<
     legumineuse: { minG: 15, maxG: 50 }, // à confirmer
     laitier: { minG: 60, maxG: 125 }, // à confirmer
     'matiere-grasse': { minG: 2, maxG: 10 }, // 1 à 2 c. à café
+    'herbe-epice': { minG: 0.1, maxG: 5 }, // à confirmer (herbes et épices en petite quantité)
+    autre: { minG: 1, maxG: 15 }, // à confirmer (farine, purées d'oléagineux, moutarde...)
   },
   '12-24': {
     legume: { minG: 60, maxG: 150 },
@@ -71,6 +77,8 @@ export const PORTION_RANGES: Record<
     legumineuse: { minG: 20, maxG: 70 }, // à confirmer
     laitier: { minG: 60, maxG: 125 }, // à confirmer
     'matiere-grasse': { minG: 5, maxG: 10 }, // 2 c. à café d'huile par repas
+    'herbe-epice': { minG: 0.1, maxG: 5 }, // à confirmer (herbes et épices en petite quantité)
+    autre: { minG: 1, maxG: 15 }, // à confirmer (farine, purées d'oléagineux, moutarde...)
   },
   '24-36': {
     legume: { minG: 80, maxG: 150 }, // 80 g : une portion de fruits et légumes
@@ -82,5 +90,7 @@ export const PORTION_RANGES: Record<
     legumineuse: { minG: 30, maxG: 80 }, // à confirmer
     laitier: { minG: 60, maxG: 150 }, // à confirmer
     'matiere-grasse': { minG: 5, maxG: 10 }, // à confirmer
+    'herbe-epice': { minG: 0.1, maxG: 5 }, // à confirmer (herbes et épices en petite quantité)
+    autre: { minG: 1, maxG: 15 }, // à confirmer (farine, purées d'oléagineux, moutarde...)
   },
 }

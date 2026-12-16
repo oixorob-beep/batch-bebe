@@ -121,6 +121,18 @@ const allowedFoods = (ctx: ValidationContext, allowFrozen: boolean): { food: Foo
     return []
   })
 
+/** Règles de texture et d'étouffement (contrôlées par validateRecipe : TEXTURE_STEP, CHOKING), communes à la génération et à l'import. */
+export const TEXTURE_AND_CHOKING_RULES: string[] = [
+  "- Texture « lisse » : la recette doit comporter une étape « mixer ». Texture « écrasé » (clé ecrase) : une étape « mixer » ou « ecraser ». La texture annoncée doit être réellement produite par les étapes.",
+  "- Aliments ronds ou secs (étouffement : raisin, cerise, myrtille, mirabelle, maïs doux, pois chiche, haricots secs, grenade, radis, dattes, pruneaux, abricots secs, châtaigne) : uniquement mixés ou écrasés (texture lisse ou écrasé), jamais en morceaux.",
+  "- Aliments durs à l'état cru (pomme, poire, carotte, céleri branche, concombre, chou, fenouil) : pour la texture « morceaux », ils doivent être CUITS, c'est-à-dire cités dans les foodIds d'une étape vapeur, four, casserole ou poele.",
+]
+
+/** Règles sur le texte libre (titre, notes des étapes), contrôlées par validateRecipe (TEXT). */
+export const TEXT_RULES: string[] = [
+  "- N'écris jamais, dans le titre ni dans les notes, les mots sel, saler, salé, sucre, sucré, miel, poivre, piment, entier (aliment entier), noix, cacahuète. Seules les tournures « sans sel », « sans sucre », « lait entier », « blé entier » sont admises.",
+]
+
 export const PAIRING_RULES = (): string[] => {
   const [salty, fruits] = PAIRINGS.groups ?? []
   const lines = ['Associations de familles de goûts (dernière colonne de la liste) :']
@@ -164,7 +176,7 @@ export function buildRecipePrompt(
   lines.push('')
 
   lines.push(
-    "Quantités, en grammes PAR ALIMENT et par REPAS (pour UNE portion d'un repas ; ce sont des fourchettes par aliment et par repas, pas par jour ; un aliment répété est cumulé) :",
+    "Quantités, en grammes par catégorie d'aliments et par REPAS (pour UNE portion d'un repas ; les grammes de tous les aliments d'une même catégorie sont ADDITIONNÉS et leur total doit rester dans la fourchette ; ce sont des fourchettes par repas, pas par jour) :",
   )
   for (const [category, range] of Object.entries(ranges)) {
     lines.push(`- ${category} : ${range.minG} à ${range.maxG} g`)
@@ -182,14 +194,15 @@ export function buildRecipePrompt(
   lines.push('')
 
   lines.push('Règles de sécurité :')
-  lines.push('- Aucun sel ni sucre ajouté, jamais.')
-  lines.push('- Pas de miel avant 12 mois ; n\'utilise de toute façon que les aliments listés ci-dessous.')
+  lines.push('- Aucun sel ni sucre ajouté, jamais, et pas de miel (le miel compte comme du sucre ajouté). N\'utilise que les aliments listés ci-dessous.')
   lines.push(`- Respecte les textures de la tranche ${band.label} (${band.textures.join(', ')}).`)
   lines.push('- Utilise uniquement les identifiants d\'aliments de la liste ci-dessous, dans foodId et dans les étapes (foodIds).')
   lines.push(
     '- Les associations doivent avoir du sens culinaire pour un bébé : pas d\'ingrédient de dessert sucré avec des légumes ou de la viande, une seule protéine par plat.',
   )
+  lines.push(...TEXTURE_AND_CHOKING_RULES)
   lines.push('- Tout le texte (titre, notes des étapes) est en français.')
+  lines.push(...TEXT_RULES)
   if (req.mustBeFreezable) {
     lines.push('- EXIGENCE : la recette doit être congelable (freezable : true) et se congeler sans perdre en qualité.')
   }

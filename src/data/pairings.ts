@@ -15,7 +15,12 @@ export interface Pairings {
  * - compatible : liens entre groupes ou avec les familles hors groupe (matières grasses, herbes, épices,
  *   noix, sucrant, condiment) ; les mélanges légume-fruit (purées carotte-pomme) et laitier-fruit y figurent.
  *   Fruit avec viande ou poisson n'est volontairement jamais listé.
- * - forbidden : paires à ne pas mélanger dans un même plat (une seule protéine par plat, goûts qui jurent).
+ * - forbidden : paires de familles qui ne se mélangent pas dans un même plat : volaille, viande rouge et poissons
+ *   (maigre/gras) deux à deux, viande rouge + fruits de mer, et quelques goûts qui jurent (chou + poisson gras ou fruit
+ *   acide, poisson gras + laitier, légumineuse + poisson gras, melon + laitier). Cette table N'impose PAS « une seule
+ *   protéine animale par plat » : l'oeuf, les fruits de mer et le laitier restent combinables avec une viande ou un
+ *   poisson par la règle de groupe. Le plafond JOURNALIER de protéines animales (PROTEIN_DAILY_CAP_G) et les
+ *   quantités par catégorie sont appliqués dans le code (planner.ts et validate.ts), pas par cette table.
  * La compatibilité est évaluée par `areFamiliesCompatible` (src/domain/validate.ts).
  */
 export const PAIRINGS: Pairings = {
@@ -60,7 +65,7 @@ export const PAIRINGS: Pairings = {
     assaisonnement: [], // sel, sucre : jamais ajoutés (neverAdded)
   },
   forbidden: [
-    // une seule protéine animale par plat
+    // viandes et poissons : jamais deux d'entre eux dans un même plat
     ['volaille', 'viande-rouge'],
     ['volaille', 'poisson-maigre'],
     ['volaille', 'poisson-gras'],

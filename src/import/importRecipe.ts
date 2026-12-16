@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { PAIRING_RULES, RecipeDraft, foodsForBand } from '@/ai/generate'
+import { PAIRING_RULES, RecipeDraft, TEXTURE_AND_CHOKING_RULES, TEXT_RULES, foodsForBand } from '@/ai/generate'
 import type { AiClient } from '@/ai/client'
 import { PORTION_RANGES, PROTEIN_DAILY_CAP_G } from '@/data/portions'
 import { AGE_BANDS } from '@/domain/ages'
@@ -142,9 +142,10 @@ export function buildImportPrompt(source: RawRecipe | string, ctx: ValidationCon
   lines.push('Textures :')
   lines.push(`- Textures autorisées pour cette tranche : ${band.textures.join(', ')}.`)
   lines.push(`- Le champ textures doit contenir une entrée pour la tranche « ${bandId} », avec l'une de ces textures.`)
+  lines.push(...TEXTURE_AND_CHOKING_RULES)
   lines.push('')
 
-  lines.push("Quantités, en grammes PAR ALIMENT et par REPAS (pour UNE portion ; un aliment répété est cumulé) :")
+  lines.push("Quantités, en grammes par catégorie d'aliments et par REPAS (pour UNE portion ; les grammes de tous les aliments d'une même catégorie sont ADDITIONNÉS et leur total doit rester dans la fourchette) :")
   for (const [category, range] of Object.entries(ranges)) {
     lines.push(`- ${category} : ${range.minG} à ${range.maxG} g`)
   }
@@ -156,7 +157,8 @@ export function buildImportPrompt(source: RawRecipe | string, ctx: ValidationCon
   lines.push(`- minAgeMonths : au plus ${band.minMonths} ; maxAgeMonths : au moins ${band.maxMonths}.`)
   lines.push("- mealSlot : « midi », « soir » ou « fruit » (dessert) selon la nature du plat ; freezable : true si le plat se congèle bien ; portions : nombre de portions de bébé.")
   lines.push("- steps : étapes de préparation adaptées au bébé, chacune avec une op parmi preparer, vapeur, four, casserole, poele, mixer, ecraser, refroidir, portionner, congeler ; foodIds ; minutes ; note : une phrase en français.")
-  lines.push('- Aucun sel ni sucre ajouté, jamais. Tout le texte (titre, notes) est en français.')
+  lines.push('- Aucun sel ni sucre ajouté, jamais, et pas de miel (compté comme du sucre ajouté). Tout le texte (titre, notes) est en français.')
+  lines.push(...TEXT_RULES)
   lines.push('')
 
   lines.push(...PAIRING_RULES())

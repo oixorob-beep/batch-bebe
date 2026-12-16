@@ -88,6 +88,35 @@ describe('generateRecipe', () => {
     expect(recipe.title).toBe('Purée de carotte et poulet')
   })
 
+  it('renders CHOKING, TEXTURE_STEP and TEXT violations in French in the retry prompt', async () => {
+    const lisseNoMixer = goodDraft({
+      title: 'Purée salée',
+      textures: { '6-8': 'lisse' },
+      steps: [{ op: 'vapeur', foodIds: ['carotte'], minutes: 10, note: 'Cuire à la vapeur.' }],
+    })
+    const ai = fakeAi([lisseNoMixer, goodDraft()])
+    await generateRecipe(ai, req(), ctx)
+    expect(ai.calls[1].user).toContain('TEXTURE_STEP : Texture « lisse » : la recette doit comporter une étape « mixer ».')
+    expect(ai.calls[1].user).toMatch(/TEXT : .*« salée »/)
+    const choking = goodDraft({
+      ingredients: [{ foodId: 'myrtille', gramsPerPortion: 50 }],
+      textures: { '9-12': 'morceaux' },
+      steps: [{ op: 'preparer', foodIds: ['myrtille'], minutes: 5, note: 'Laver.' }],
+    })
+    const ai2 = fakeAi([choking, goodDraft({ textures: { '9-12': 'lisse' } })])
+    await generateRecipe(ai2, req({ band: '9-12', month: 7 }), { ...ctx, band: '9-12', month: 7 })
+    expect(ai2.calls[1].user).toMatch(/CHOKING : Myrtille .*risque d'étouffement/)
+  })
+
+  it('states the texture, choking and free-text rules in the prompt', () => {
+    const prompt = buildRecipePrompt(req(), ctx)
+    expect(prompt).toMatch(/Texture « lisse » : .*mixer/)
+    expect(prompt).toMatch(/uniquement mixés ou écrasés/)
+    expect(prompt).toMatch(/CUITS/)
+    expect(prompt).toMatch(/sans sel/)
+    expect(prompt).not.toMatch(/Pas de miel avant 12 mois/)
+  })
+
   it('throws GenerationFailedError after maxAttempts invalid drafts', async () => {
     const ai = fakeAi([badDraft()])
     const err = await generateRecipe(ai, req(), ctx).catch((e: unknown) => e)
@@ -173,9 +202,9 @@ describe('buildRecipePrompt', () => {
     expect(listedIds(withFrozen)).not.toContain('tomate') // hors saison et jamais surgelé
   })
 
-  it('follows the age band: honey is listed from 12 months', () => {
+  it('follows the age band: champignon is listed from 12 months, honey never (added sugar)', () => {
     const prompt = buildRecipePrompt(req({ band: '12-24' }), { ...ctx, band: '12-24' })
-    expect(listedIds(prompt)).toContain('miel')
+    expect(listedIds(prompt)).not.toContain('miel')
     expect(listedIds(prompt)).toContain('champignon')
   })
 
@@ -346,7 +375,7 @@ describe('prompt follows the validation context', () => {
   it('uses ctx.band and ctx.month, not req.band / req.month', () => {
     const prompt = buildRecipePrompt(req({ band: '6-8', month: 1 }), { ...ctx, band: '12-24', month: 7 })
     expect(prompt).toContain('12 à 24 mois')
-    expect(listedIds(prompt)).toContain('miel')
+    expect(listedIds(prompt)).toContain('champignon')
     expect(listedIds(prompt)).toContain('tomate') // en saison en juillet
   })
 
@@ -364,7 +393,8 @@ describe('prompt follows the validation context', () => {
     expect(prompt).toContain('fruit-doux')
     expect(prompt).toContain('minAgeMonths doit être au plus 6')
     expect(prompt).toContain('maxAgeMonths au moins 8')
-    expect(prompt).toContain('PAR ALIMENT')
+    expect(prompt).toContain("par catégorie d'aliments")
+    expect(prompt).not.toContain('PAR ALIMENT')
   })
 
   it('shows the previous draft title and ingredients on retry', async () => {

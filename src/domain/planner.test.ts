@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { FOODS } from '../data/foods'
 import { PROTEIN_DAILY_CAP_G } from '../data/portions'
+import { validSteps } from '../test/steps'
 import { seasonMonthOf } from './season'
 import {
   composeWeek,
@@ -45,7 +46,7 @@ const mkRecipe = (
   portions: 4,
   textures: { [BAND]: texture },
   freezable: true,
-  steps: [],
+  steps: validSteps(ings.map(([foodId]) => foodId), texture),
 })
 
 // Protein foods and amounts that sit inside the 12-24 ranges (viande/poisson/oeuf 5-10 g, legumineuse 20-70 g).
@@ -86,7 +87,7 @@ const mainRecipe = (
 
 const fruitRecipe = (id: string, n: number): Recipe => {
   const [a, b] = FRUITS[n % FRUITS.length]
-  return mkRecipe(id, 'fruit', [[a, 60], [b, 60]], 'ecrase')
+  return mkRecipe(id, 'fruit', [[a, 40], [b, 40]], 'ecrase')
 }
 
 /** Faux generator: valid recipes built from real foods; honours preferTexture/preferProtein. */
@@ -115,7 +116,7 @@ const fakeGenerator = (opts: FakeOpts = {}): RecipeGenerator => {
       const freezable = opts.freezable ?? true
       if (req.slot === 'fruit') {
         const [a, b] = fruits[my % fruits.length]
-        return { ...mkRecipe(id, 'fruit', [[a, 60], [b, 60]], 'ecrase'), freezable }
+        return { ...mkRecipe(id, 'fruit', [[a, 40], [b, 40]], 'ecrase'), freezable }
       }
       const protein = (req.preferProtein ?? 'viande') as keyof typeof PROTEIN_FOOD
       return { ...mainRecipe(id, req.slot, vegs[my % vegs.length], protein, req.preferTexture ?? 'morceaux'), freezable }
@@ -411,6 +412,7 @@ describe('composeWeek', () => {
     const mk = (id: string, slot: Slot | 'fruit', ings: [string, number][], texture: Texture): Recipe => ({
       ...mkRecipe(id, slot, ings),
       textures: { [B]: texture },
+      steps: validSteps(ings.map(([foodId]) => foodId), texture),
     })
     const lib: Recipe[] = []
     for (let i = 0; i < 6; i++) {
@@ -547,6 +549,7 @@ describe('composeWeek: robustness and reachable variety', () => {
     const recipe = (id: string, slot: Slot | 'fruit', ings: [string, number][], t: Texture): Recipe => ({
       ...mkRecipe(id, slot, ings),
       textures: { '6-8': t },
+      steps: validSteps(ings.map(([foodId]) => foodId), t),
     })
     const calls: GenerationRequest[] = []
     const generator: RecipeGenerator = async (req) => {

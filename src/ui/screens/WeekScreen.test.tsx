@@ -5,6 +5,7 @@ import { AiError, type AiClient } from '../../ai/client'
 import { FOODS } from '../../data/foods'
 import { openDb, type Db, type Settings } from '../../db/db'
 import { makeWeek, uniqueDbName } from '../../db/fixtures'
+import { validSteps } from '../../test/steps'
 import { composeWeek } from '../../domain/planner'
 import { seasonalHighlights } from '../../domain/season'
 import type { Recipe, Slot, Texture, Week } from '../../domain/types'
@@ -46,7 +47,7 @@ const mk = (id: string, slot: Slot | 'fruit', ings: [string, number][], texture:
   portions: 4,
   textures: { [BAND]: texture },
   freezable: true,
-  steps: [],
+  steps: validSteps(ings.map(([foodId]) => foodId), texture),
 })
 
 const PROTEIN = {
@@ -76,7 +77,7 @@ function richLibrary(prefix: string): Recipe[] {
     out.push(main('midi', VEGS[i], cats[i], i % 2 ? 'ecrase' : 'morceaux'))
     out.push(main('soir', VEGS[(i + 3) % VEGS.length], cats[(i + 2) % 7], i % 2 ? 'morceaux' : 'ecrase'))
     const [a, b] = FRUIT_PAIRS[i]
-    out.push(mk(`${prefix}-fruit-${i}`, 'fruit', [[a, 60], [b, 60]], 'ecrase'))
+    out.push(mk(`${prefix}-fruit-${i}`, 'fruit', [[a, 40], [b, 40]], 'ecrase'))
   }
   return out
 }

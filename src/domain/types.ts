@@ -33,6 +33,8 @@ export interface Food {
   pieceGrams?: number
   neverAdded?: boolean
   frozenAvailable?: boolean
+  /** Risque d'étouffement selon la forme : rond (petit fruit/graine), dur-cru (dur à l'état cru), sec (fruit sec collant). */
+  chokingRisk?: 'rond' | 'dur-cru' | 'sec'
 }
 
 export type Operation =

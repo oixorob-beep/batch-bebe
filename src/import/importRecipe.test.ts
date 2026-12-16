@@ -232,16 +232,79 @@ describe('importRecipe', () => {
   })
 
   it('adds a preparer step when the recipe has no steps', async () => {
-    const res = await importRecipe(fakeAi(draft({ steps: [] })), { kind: 'text', text: 'x' }, ctx)
+    const res = await importRecipe(
+      fakeAi(
+        draft({
+          steps: [],
+          textures: { '9-12': 'morceaux' },
+          sourceIngredients: [
+            { text: 'pommes de terre', foodId: 'pomme-de-terre', closestFoodId: null, gramsPerPortion: 40, isSeasoning: false },
+            { text: 'riz', foodId: 'riz', closestFoodId: null, gramsPerPortion: 30, isSeasoning: false },
+          ],
+        }),
+      ),
+      { kind: 'text', text: 'x' },
+      ctx,
+    )
     expect(res.ok && res.recipe.steps).toEqual([
-      { op: 'preparer', foodIds: ['carotte', 'pomme-de-terre'], minutes: 5, note: 'Préparer les ingrédients.' },
+      { op: 'preparer', foodIds: ['pomme-de-terre', 'riz'], minutes: 5, note: 'Préparer les ingrédients.' },
     ])
+  })
+
+  it('refuses an imported recipe whose declared texture has no matching step (no steps at all)', async () => {
+    const res = await importRecipe(fakeAi(draft({ steps: [] })), { kind: 'text', text: 'x' }, ctx)
+    expect(res.ok === false && res.reason === 'violations' && res.violations?.map((v) => v.code)).toContain('TEXTURE_STEP')
+  })
+
+  it('removes honey like added sugar (neverAdded) and says so', async () => {
+    const res = await importRecipe(
+      fakeAi(
+        draft({
+          textures: { '12-24': 'ecrase' },
+          sourceIngredients: [
+            { text: 'carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
+            { text: 'miel', foodId: 'miel', closestFoodId: null, gramsPerPortion: 5, isSeasoning: false },
+          ],
+        }),
+      ),
+      { kind: 'text', text: 'x' },
+      { ...ctx, band: '12-24' },
+    )
+    if (!res.ok) throw new Error(JSON.stringify(res))
+    expect(res.ok && res.recipe.ingredients.map((i) => i.foodId)).toEqual(['carotte'])
+    expect(res.ok && res.adaptations.join(' ')).toMatch(/Miel/)
+  })
+
+  it('refuses a recipe whose title or notes contain a forbidden word', async () => {
+    const res = await importRecipe(
+      fakeAi(draft({ title: 'Purée salée', steps: [{ op: 'ecraser', foodIds: ['carotte', 'pomme-de-terre'], minutes: 3, note: 'Saler légèrement.' }] })),
+      { kind: 'text', text: 'x' },
+      ctx,
+    )
+    expect(res.ok === false && res.reason === 'violations' && res.violations?.map((v) => v.code)).toContain('TEXT')
+  })
+
+  it('refuses a recipe with an excluded allergen (ALLERGEN violation)', async () => {
+    const res = await importRecipe(
+      fakeAi(
+        draft({
+          sourceIngredients: [
+            { text: 'carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 90, isSeasoning: false },
+            { text: 'pâtes', foodId: 'pates', closestFoodId: null, gramsPerPortion: 40, isSeasoning: false },
+          ],
+        }),
+      ),
+      { kind: 'text', text: 'x' },
+      { ...ctx, excludedAllergens: ['gluten'] },
+    )
+    expect(res.ok === false && res.reason === 'violations' && res.violations?.map((v) => v.code)).toContain('ALLERGEN')
   })
 
   it('never leaves a step referencing a food that is not an ingredient, and cites each ingredient once per step', async () => {
     const res = await importRecipe(
       fakeAi(
         draft({
+          textures: { '9-12': 'morceaux' },
           steps: [
             { op: 'vapeur', foodIds: ['carotte', 'carotte', 'sel', 'sucre', 'inventé', 'pomme'], minutes: 10, note: 'Cuire.' },
           ],
@@ -345,7 +408,7 @@ describe('importRecipe', () => {
           textures: { '9-12': 'lisse' },
           sourceIngredients: [
             { text: '1 kg de carottes', foodId: 'carotte', closestFoodId: null, gramsPerPortion: 900, isSeasoning: false },
-            { text: 'miel', foodId: 'miel', closestFoodId: null, gramsPerPortion: 5, isSeasoning: false },
+            { text: 'crevettes', foodId: 'crevette', closestFoodId: null, gramsPerPortion: 5, isSeasoning: false },
           ],
         }),
       ),
@@ -460,6 +523,16 @@ describe('buildImportPrompt', () => {
     expect(prompt).not.toContain('miel |')
     // sel et sucre restent listés, marqués comme retirés automatiquement
     expect(prompt).toMatch(/sel \| Sel \|.*retiré/)
+  })
+
+  it('states the texture, choking and free-text rules and the per-category quantities', () => {
+    const prompt = buildImportPrompt(raw, ctx)
+    expect(prompt).toMatch(/Texture « lisse » : .*mixer/)
+    expect(prompt).toMatch(/uniquement mixés ou écrasés/)
+    expect(prompt).toMatch(/CUITS/)
+    expect(prompt).toMatch(/sans sel/)
+    expect(prompt).toContain("par catégorie d'aliments")
+    expect(prompt).not.toContain('PAR ALIMENT')
   })
 
   it('does not filter foods by season', () => {

@@ -2,7 +2,7 @@ import { AGE_BANDS } from './ages'
 import { PAIRINGS, type Pairings } from '../data/pairings'
 import { PORTION_RANGES } from '../data/portions'
 import { isFrozenSubstitute, isInSeason } from './season'
-import type { AgeBandId, Food, Recipe } from './types'
+import type { AgeBandId, Food, FoodCategory, Recipe } from './types'
 
 export interface Violation {
   code:
@@ -15,6 +15,9 @@ export interface Violation {
     | 'QUANTITY'
     | 'UNKNOWN_FOOD'
     | 'NO_INGREDIENTS'
+    | 'CHOKING'
+    | 'TEXTURE_STEP'
+    | 'TEXT'
   foodId?: string
   message: string
 }
@@ -52,6 +55,63 @@ export function areFamiliesCompatible(a: string, b: string, pairings: Pairings =
 const isCompatibilityExempt = (f: Food): boolean =>
   f.category === 'matiere-grasse' || f.category === 'herbe-epice'
 
+const CATEGORY_LABELS: Record<FoodCategory, string> = {
+  legume: 'légumes',
+  fruit: 'fruits',
+  feculent: 'féculents',
+  viande: 'viandes',
+  poisson: 'poissons',
+  oeuf: 'oeufs',
+  legumineuse: 'légumineuses',
+  laitier: 'produits laitiers',
+  'matiere-grasse': 'matières grasses',
+  'herbe-epice': 'herbes et épices',
+  autre: 'autres aliments',
+}
+
+const COOKING_OPS: ReadonlySet<string> = new Set(['vapeur', 'four', 'casserole', 'poele'])
+
+/** Minuscules, sans accents, tout ce qui n'est pas lettre ou chiffre devient une espace ; entouré d'espaces. */
+const normalizeText = (text: string): string =>
+  ` ${text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()} `
+
+/** Mots interdits dans le texte libre (titre, notes d'étapes) : sel, sucre, miel, poivre, piment, aliments entiers, noix. */
+const FORBIDDEN_LIST = [
+  'sel', 'saler', 'salé', 'salée', 'salés', 'salées', 'sucre', 'sucrer', 'sucré', 'sucrée', 'sucrés', 'sucrées',
+  'miel', 'poivre', 'poivrer', 'poivré', 'poivrée', 'piment',
+  'entier', 'entière', 'entiers', 'entières', 'noix', 'cacahuète', 'cacahuètes',
+]
+/** Forme normalisée → forme affichée (avec accents). */
+const FORBIDDEN_WORDS: ReadonlyMap<string, string> = new Map(FORBIDDEN_LIST.map((w) => [normalizeText(w).trim(), w]))
+
+/** Tournures étroites qui neutralisent un mot interdit (comparées après normalisation). */
+const ALLOWED_PHRASES: readonly string[] = [
+  'sans sel ni sucre',
+  'sans sucre ni sel',
+  'sans sel ni poivre',
+  'sans sel',
+  'sans sucre',
+  'sans miel',
+  'sans poivre',
+  'lait entier',
+  'blé entier',
+  'grain entier',
+  'grains entiers',
+  'noix de saint-jacques',
+].map((p) => normalizeText(p))
+
+/** Mots interdits trouvés dans un texte libre, après retrait des tournures autorisées. */
+export function forbiddenWordsIn(text: string): string[] {
+  let t = normalizeText(text)
+  for (const phrase of ALLOWED_PHRASES) t = t.split(phrase).join(' ')
+  return [...new Set(t.split(' ').flatMap((w) => FORBIDDEN_WORDS.get(w) ?? []))]
+}
+
 /** Contrôle déterministe d'une recette : toutes les violations sont collectées ; [] = acceptée. */
 export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violation[] {
   const violations: Violation[] = []
@@ -60,6 +120,7 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
   const ranges = PORTION_RANGES[ctx.band]
   const excluded = new Set(ctx.excludedAllergens ?? [])
   const known: Food[] = []
+  const byCategory = new Map<FoodCategory, { grams: number; foods: { food: Food; grams: number }[] }>()
 
   if (recipe.ingredients.length === 0) {
     violations.push({ code: 'NO_INGREDIENTS', message: 'La recette ne contient aucun ingrédient.' })
@@ -128,15 +189,27 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
         message: `${food.name} : quantité invalide (un nombre de grammes positif est attendu).`,
       })
     } else {
-      const range = ranges[food.category]
-      if (range && !(grams >= range.minG && grams <= range.maxG)) {
-        violations.push({
-          code: 'QUANTITY',
-          foodId: food.id,
-          message: `${food.name} : ${grams} g par portion, attendu de ${range.minG} à ${range.maxG} g.`,
-        })
-      }
+      const entry = byCategory.get(food.category) ?? { grams: 0, foods: [] }
+      entry.grams += grams
+      entry.foods.push({ food, grams })
+      byCategory.set(food.category, entry)
     }
+  }
+
+  // Quantités : cumulées PAR CATÉGORIE (trois légumes de 150 g font 450 g de légumes), puis comparées à la fourchette.
+  for (const [category, { grams, foods }] of byCategory) {
+    const range = ranges[category]
+    if (!range || (grams >= range.minG && grams <= range.maxG)) continue
+    const biggest = foods.reduce((a, b) => (b.grams > a.grams ? b : a))
+    const total = Math.round(grams * 10) / 10
+    violations.push({
+      code: 'QUANTITY',
+      foodId: biggest.food.id,
+      message:
+        foods.length === 1
+          ? `${biggest.food.name} : ${total} g par portion, attendu de ${range.minG} à ${range.maxG} g.`
+          : `${CATEGORY_LABELS[category]} (${foods.map((f) => f.food.name).join(', ')}) : ${total} g par portion au total, attendu de ${range.minG} à ${range.maxG} g.`,
+    })
   }
 
   const texture = recipe.textures[ctx.band]
@@ -149,6 +222,51 @@ export function validateRecipe(recipe: Recipe, ctx: ValidationContext): Violatio
     violations.push({
       code: 'TEXTURE',
       message: `Texture « ${texture} » non adaptée à la tranche ${bandInfo.label}.`,
+    })
+  }
+
+  // Étouffement et texture déclarée : une texture ne peut pas mentir (elle exige l'étape qui la produit).
+  if (texture === 'lisse' && !recipe.steps.some((s) => s.op === 'mixer')) {
+    violations.push({
+      code: 'TEXTURE_STEP',
+      message: 'Texture « lisse » : la recette doit comporter une étape « mixer ».',
+    })
+  } else if (texture === 'ecrase' && !recipe.steps.some((s) => s.op === 'mixer' || s.op === 'ecraser')) {
+    violations.push({
+      code: 'TEXTURE_STEP',
+      message: 'Texture « écrasé » : la recette doit comporter une étape « mixer » ou « écraser ».',
+    })
+  }
+  if (texture) {
+    const cooked = new Set(
+      recipe.steps.filter((s) => COOKING_OPS.has(s.op)).flatMap((s) => s.foodIds),
+    )
+    for (const food of known) {
+      if (!food.chokingRisk) continue
+      const smooth = texture === 'lisse' || texture === 'ecrase'
+      if ((food.chokingRisk === 'rond' || food.chokingRisk === 'sec') && !smooth) {
+        violations.push({
+          code: 'CHOKING',
+          foodId: food.id,
+          message: `${food.name} (${food.chokingRisk === 'rond' ? 'rond' : 'sec et collant'}) : risque d'étouffement, uniquement mixé ou écrasé (texture lisse ou écrasé), jamais en morceaux.`,
+        })
+      } else if (food.chokingRisk === 'dur-cru' && texture === 'morceaux' && !cooked.has(food.id)) {
+        violations.push({
+          code: 'CHOKING',
+          foodId: food.id,
+          message: `${food.name} est dur à l'état cru : en morceaux, il doit être cuit (une étape vapeur, four, casserole ou poêle doit le citer dans foodIds).`,
+        })
+      }
+    }
+  }
+
+  // Texte libre : titre et notes d'étapes ne doivent contenir ni sel, sucre, miel, poivre, piment, ni aliment entier ou noix.
+  const texts = [recipe.title, ...recipe.steps.map((s) => s.note)]
+  const words = [...new Set(texts.flatMap((t) => forbiddenWordsIn(t ?? '')))]
+  if (words.length > 0) {
+    violations.push({
+      code: 'TEXT',
+      message: `Le texte (titre ou notes) contient des mots interdits : ${words.map((w) => `« ${w} »`).join(', ')} (pas de sel, sucre, miel, poivre, piment, aliments entiers ni noix).`,
     })
   }
 
