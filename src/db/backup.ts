@@ -141,7 +141,7 @@ function dataUrlToBlob(id: string, url: string): Blob {
   }
 }
 
-/** Exporte recettes, semaines, images et réglages. La clé d'accès n'y figure jamais. */
+/** Exporte recettes, semaines, images et réglages. Ni la clé d'accès ni le jeton du relais n'y figurent jamais. */
 export async function exportData(db: Db): Promise<string> {
   const [recipes, weeks, images, settings] = await Promise.all([
     db.recipes.all(),

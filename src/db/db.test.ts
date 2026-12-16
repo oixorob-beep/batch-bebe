@@ -10,6 +10,7 @@ describe('db', () => {
       band: '9-12',
       apiKey: null,
       relayUrl: null,
+      relayToken: null,
       model: 'claude-sonnet-5-5',
     })
   })
@@ -18,7 +19,7 @@ describe('db', () => {
     const db = await openDb(uniqueDbName())
     await db.settings.set({ apiKey: 'k', band: '6-8' })
     await db.settings.set({ model: 'autre' })
-    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: 'k', relayUrl: null, model: 'autre' })
+    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: 'k', relayUrl: null, relayToken: null, model: 'autre' })
   })
 
   it('recipes put, all and remove', async () => {
@@ -95,7 +96,7 @@ describe('db', () => {
   it('settings set ignores undefined values', async () => {
     const db = await openDb(uniqueDbName())
     await db.settings.set({ model: undefined, band: '6-8' })
-    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: null, relayUrl: null, model: 'claude-sonnet-5-5' })
+    expect(await db.settings.get()).toEqual({ band: '6-8', apiKey: null, relayUrl: null, relayToken: null, model: 'claude-sonnet-5-5' })
     await db.settings.set({ model: 'm', apiKey: 'k' })
     await db.settings.set({ model: undefined, apiKey: undefined })
     expect(await db.settings.get()).toMatchObject({ model: 'm', apiKey: 'k' })
@@ -124,7 +125,14 @@ describe('db', () => {
     expect(after.recipes.map((r) => r.id)).toEqual(['new'])
     expect(after.weeks.map((w) => w.mondayISO)).toEqual(['2026-12-21'])
     expect(Object.keys(after.images)).toEqual(['newimg'])
-    expect(after.settings).toEqual({ band: '24-36', apiKey: 'secret', relayUrl: null, model: 'm' })
+    expect(after.settings).toEqual({ band: '24-36', apiKey: 'secret', relayUrl: null, relayToken: null, model: 'm' })
+  })
+
+  it('replaceAll keeps the local relay token', async () => {
+    const db = await seeded()
+    await db.settings.set({ relayToken: 'tok-local' })
+    await db.replaceAll(replacement([makeWeek('2026-12-21', 'new')]))
+    expect((await db.settings.get()).relayToken).toBe('tok-local')
   })
 
   it('replaceAll aborts the whole transaction when a write fails synchronously', async () => {

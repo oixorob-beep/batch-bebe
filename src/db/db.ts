@@ -5,6 +5,8 @@ export interface Settings {
   band: AgeBandId
   apiKey: string | null
   relayUrl: string | null
+  /** Jeton partagé avec le relais (en-tête X-Relay-Token) ; local, jamais exporté. */
+  relayToken: string | null
   model: string
 }
 
@@ -12,11 +14,12 @@ export const DEFAULT_SETTINGS: Settings = {
   band: '9-12',
   apiKey: null,
   relayUrl: null,
+  relayToken: null,
   model: 'claude-sonnet-5-5',
 }
 
-/** Réglages exportables : tout sauf la clé d'accès. */
-export type PortableSettings = Omit<Settings, 'apiKey'>
+/** Réglages exportables : tout sauf la clé d'accès et le jeton du relais. */
+export type PortableSettings = Omit<Settings, 'apiKey' | 'relayToken'>
 
 export interface ReplaceAllData {
   recipes: Recipe[]
@@ -49,7 +52,7 @@ export interface Db {
   }
   /**
    * Remplace tout le contenu en UNE transaction (tout ou rien). Les réglages
-   * fournis sont fusionnés ; la clé d'accès locale est conservée.
+   * fournis sont fusionnés ; la clé d'accès et le jeton du relais locaux sont conservés.
    */
   replaceAll(data: ReplaceAllData): Promise<void>
 }
@@ -185,6 +188,7 @@ export async function openDb(name = 'batch-bebe'): Promise<Db> {
         for (const [id, stored] of images) track(tx.objectStore('images').put(stored, id))
         const merged: Partial<Settings> = { ...data.settings }
         if (previous?.apiKey !== undefined) merged.apiKey = previous.apiKey
+        if (previous?.relayToken !== undefined) merged.relayToken = previous.relayToken
         track(tx.objectStore('settings').put(merged, SETTINGS_KEY))
         await Promise.all(writes)
         await tx.done

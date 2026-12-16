@@ -28,6 +28,25 @@ describe('backup', () => {
     expect(parsed.images.img1).toMatch(/^data:image\/png;base64,/)
   })
 
+  it('export never contains the relay token nor its property name', async () => {
+    const db = await seededDb()
+    await db.settings.set({ relayToken: 'TOKEN-RELAIS-XYZ' })
+    const json = await exportData(db)
+    expect(json).not.toContain('TOKEN-RELAIS-XYZ')
+    expect(json).not.toContain('relayToken')
+  })
+
+  it('import keeps the local relay token and ignores any relayToken in the file', async () => {
+    const db = await openDb(uniqueDbName())
+    await db.settings.set({ relayToken: 'local-token' })
+    const parsed = JSON.parse(await exportData(await seededDb()))
+    parsed.relayToken = 'injected-root'
+    parsed.settings.relayToken = 'injected-settings'
+    await importData(db, JSON.stringify(parsed))
+    expect((await db.settings.get()).relayToken).toBe('local-token')
+    expect(JSON.stringify(await db.settings.get())).not.toContain('injected')
+  })
+
   it('export then import into a fresh db restores recipes, weeks and images', async () => {
     const source = await seededDb()
     const json = await exportData(source)
@@ -44,6 +63,7 @@ describe('backup', () => {
       band: '12-24',
       apiKey: null,
       relayUrl: 'https://relais.exemple.workers.dev',
+      relayToken: null,
       model: 'm1',
     })
   })

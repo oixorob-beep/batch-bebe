@@ -101,20 +101,27 @@ const SLOT_TEXT: Record<GenerationRequest['slot'], string> = {
   fruit: 'dessert : une compote ou un fruit seul.',
 }
 
-/** Aliments permis : mêmes critères que `validateRecipe` (tranche, mois, surgelé et allergènes du contexte). */
-const allowedFoods = (ctx: ValidationContext, allowFrozen: boolean): { food: Food; frozen: boolean }[] => {
+/**
+ * Aliments compatibles avec la tranche d'âge et les allergènes exclus du contexte (la saison n'est pas
+ * considérée ; les aliments `neverAdded` sont conservés, à l'appelant de les écarter).
+ */
+export const foodsForBand = (ctx: ValidationContext): Food[] => {
   const excluded = new Set(ctx.excludedAllergens ?? [])
-  return ctx.foods.flatMap((food): { food: Food; frozen: boolean }[] => {
+  return ctx.foods.filter(
+    (food) => food.minAgeMonths <= AGE_BANDS[ctx.band].minMonths && !food.allergens.some((a) => excluded.has(a)),
+  )
+}
+
+/** Aliments permis : mêmes critères que `validateRecipe` (tranche, mois, surgelé et allergènes du contexte). */
+const allowedFoods = (ctx: ValidationContext, allowFrozen: boolean): { food: Food; frozen: boolean }[] =>
+  foodsForBand(ctx).flatMap((food): { food: Food; frozen: boolean }[] => {
     if (food.neverAdded) return []
-    if (food.minAgeMonths > AGE_BANDS[ctx.band].minMonths) return []
-    if (food.allergens.some((a) => excluded.has(a))) return []
     if (isInSeason(food, ctx.month)) return [{ food, frozen: false }]
     if (allowFrozen && isFrozenSubstitute(food, ctx.month)) return [{ food, frozen: true }]
     return []
   })
-}
 
-const PAIRING_RULES = (): string[] => {
+export const PAIRING_RULES = (): string[] => {
   const [salty, fruits] = PAIRINGS.groups ?? []
   const lines = ['Associations de familles de goûts (dernière colonne de la liste) :']
   if (PAIRINGS.forbidden.length > 0) {
