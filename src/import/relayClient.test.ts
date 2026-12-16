@@ -69,11 +69,32 @@ describe('relayClient', () => {
     expect(calledHeaders(withToken).get('X-Relay-Token')).toBe('SECRET-TOKEN')
     expect(calledUrl(withToken)).not.toContain('SECRET-TOKEN')
 
-    for (const token of [null, undefined, '']) {
+    for (const token of [null, undefined, '', '   ']) {
       const f = fakeFetch(okPage)
       await fetchPage(RELAY, PAGE, f, token)
       expect(calledHeaders(f).has('X-Relay-Token')).toBe(false)
     }
+  })
+
+  it('trims the token before sending it', async () => {
+    const f = fakeFetch(okPage)
+    await fetchPage(RELAY, PAGE, f, '  TOK \n')
+    expect(calledHeaders(f).get('X-Relay-Token')).toBe('TOK')
+  })
+
+  it('passes an abort signal and maps a timeout to RelayError timeout', async () => {
+    const f = fakeFetch(() => {
+      throw new DOMException('The operation timed out.', 'TimeoutError')
+    })
+    const error = await fetchPage(RELAY, PAGE, f).catch((e: unknown) => e)
+    expect((f.mock.calls[0][1] as RequestInit).signal).toBeInstanceOf(AbortSignal)
+    expect(error).toBeInstanceOf(RelayError)
+    expect(error).toMatchObject({ code: 'timeout', status: 0 })
+    expect((error as RelayError).message).toMatch(/trop de temps|délai/i)
+    const aborted = fakeFetch(() => {
+      throw new DOMException('aborted', 'AbortError')
+    })
+    await expect(fetchImage(RELAY, 'https://e.fr/a.png', aborted)).rejects.toMatchObject({ code: 'timeout' })
   })
 
   it('never puts the token in an error message', async () => {

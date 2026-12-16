@@ -34,6 +34,11 @@ describe('backup', () => {
     const json = await exportData(db)
     expect(json).not.toContain('TOKEN-RELAIS-XYZ')
     expect(json).not.toContain('relayToken')
+    expect(JSON.parse(json).settings).toStrictEqual({
+      band: '12-24',
+      relayUrl: 'https://relais.exemple.workers.dev',
+      model: 'm1',
+    })
   })
 
   it('import keeps the local relay token and ignores any relayToken in the file', async () => {

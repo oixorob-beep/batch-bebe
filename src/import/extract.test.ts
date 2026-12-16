@@ -135,4 +135,20 @@ describe('extractRecipeFromHtml', () => {
     extractRecipeFromHtml(html)
     expect((window as unknown as { __pwned?: boolean }).__pwned).toBeUndefined()
   })
+
+  it('truncates oversize input silently', () => {
+    const raw = extractRecipeFromHtml(
+      page(
+        recipe({
+          recipeIngredient: Array.from({ length: 100 }, (_, i) => `ing-${i} ` + 'x'.repeat(400)),
+          recipeInstructions: Array.from({ length: 80 }, (_, i) => `step-${i} ` + 'y'.repeat(900)),
+        }),
+      ),
+    )
+    expect(raw?.ingredients).toHaveLength(60)
+    expect(raw?.ingredients.every((i) => i.length <= 300)).toBe(true)
+    expect(raw?.steps).toHaveLength(40)
+    expect(raw?.steps.every((s) => s.length <= 600)).toBe(true)
+    expect(raw?.steps[0].startsWith('step-0 ')).toBe(true)
+  })
 })

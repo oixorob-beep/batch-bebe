@@ -17,8 +17,16 @@ export class RelayError extends Error {
 }
 
 const OFFLINE_MESSAGE = 'Impossible de joindre le relais : vérifiez votre connexion Internet et l’adresse du relais dans Réglages.'
+const TIMEOUT_MESSAGE = 'Le relais a mis trop de temps à répondre. Réessayez dans un instant.'
+const TIMEOUT_MS = 15_000
 const BAD_RESPONSE_MESSAGE = 'Le relais a renvoyé une réponse inattendue. Vérifiez son adresse dans Réglages.'
 const FALLBACK_MESSAGE = (status: number): string => `Le relais a répondu par une erreur (${status}).`
+
+const isTimeout = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && ['TimeoutError', 'AbortError'].includes((error as { name?: unknown }).name as string)
+
+const timeoutSignal = (): AbortSignal | undefined =>
+  typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(TIMEOUT_MS) : undefined
 
 function relayRequestUrl(relayUrl: string, target: string, mode: 'html' | 'image'): string {
   let url: URL
@@ -42,12 +50,15 @@ async function call(
 ): Promise<Response> {
   const requestUrl = relayRequestUrl(relayUrl, target, mode)
   const headers: Record<string, string> = {}
-  if (token) headers['X-Relay-Token'] = token
+  const cleanToken = token?.trim()
+  if (cleanToken) headers['X-Relay-Token'] = cleanToken
+  const signal = timeoutSignal()
   let res: Response
   try {
-    res = await fetchImpl(requestUrl, { method: 'GET', headers })
+    res = await fetchImpl(requestUrl, { method: 'GET', headers, ...(signal && { signal }) })
   } catch (cause) {
     // Le message d'origine du navigateur n'est pas repris (il pourrait citer l'adresse ou l'en-tête).
+    if (isTimeout(cause)) throw new RelayError('timeout', 0, TIMEOUT_MESSAGE, { cause })
     throw new RelayError('offline', 0, OFFLINE_MESSAGE, { cause })
   }
   if (res.ok) return res
@@ -78,6 +89,7 @@ export async function fetchPage(
   try {
     body = await res.json()
   } catch (cause) {
+    if (isTimeout(cause)) throw new RelayError('timeout', 0, TIMEOUT_MESSAGE, { cause })
     throw new RelayError('bad-response', res.status, BAD_RESPONSE_MESSAGE, { cause })
   }
   const { html, finalUrl } = (body ?? {}) as { html?: unknown; finalUrl?: unknown }
@@ -99,6 +111,7 @@ export async function fetchImage(
   try {
     return await res.blob()
   } catch (cause) {
+    if (isTimeout(cause)) throw new RelayError('timeout', 0, TIMEOUT_MESSAGE, { cause })
     throw new RelayError('offline', 0, OFFLINE_MESSAGE, { cause })
   }
 }

@@ -19,6 +19,13 @@ const isObject = (v: Json): v is JsonObject => typeof v === 'object' && v !== nu
 /** Profondeur maximale de parcours (graphes, sections d'instructions) : protège contre les structures absurdes. */
 const MAX_DEPTH = 6
 
+/** Plafonds (troncature silencieuse, jamais d'échec) : l'invite envoyée à l'IA reste de taille raisonnable. */
+export const MAX_INGREDIENTS = 60
+export const MAX_STEPS = 40
+export const MAX_INGREDIENT_CHARS = 300
+export const MAX_STEP_CHARS = 600
+const truncate = (s: string, max: number): string => (s.length > max ? s.slice(0, max) : s)
+
 // --- Texte -----------------------------------------------------------------------------------
 
 /** Lignes de texte brut : balises retirées, entités décodées, espaces normalisés, lignes vides ignorées. */
@@ -129,7 +136,13 @@ function toRawRecipe(node: JsonObject): RawRecipe | null {
   const title = typeof node.name === 'string' ? toText(node.name) : ''
   const ingredients = readIngredients(node.recipeIngredient)
   if (!title || ingredients.length === 0) return null
-  const raw: RawRecipe = { title, ingredients, steps: readSteps(node.recipeInstructions) }
+  const raw: RawRecipe = {
+    title,
+    ingredients: ingredients.slice(0, MAX_INGREDIENTS).map((i) => truncate(i, MAX_INGREDIENT_CHARS)),
+    steps: readSteps(node.recipeInstructions)
+      .slice(0, MAX_STEPS)
+      .map((s) => truncate(s, MAX_STEP_CHARS)),
+  }
   const imageUrl = readImage(node.image)
   if (imageUrl) raw.imageUrl = imageUrl
   const servings = readYield(node.recipeYield)
