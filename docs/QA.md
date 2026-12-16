@@ -6,7 +6,7 @@ Résultat attendu = ce que vous devez voir. Si ce n'est pas le cas, notez ce que
 
 ## 1. Hébergement de l'application
 
-**Statut : non réalisé.** L'adresse définitive n'est pas encore choisie. L'application est un site statique : il suffit de mettre en ligne le contenu du dossier `dist/` en **HTTPS** (obligatoire pour l'installation et le fonctionnement hors connexion). Deux options, à titre indicatif ; l'interface de ces services évolue, suivez leur documentation pour le détail.
+**Statut : non réalisé (GitHub Pages retenu, publication à faire).** L'application est un site statique : il suffit de mettre en ligne le contenu du dossier `dist/` en **HTTPS** (obligatoire pour l'installation et le fonctionnement hors connexion). Deux options, à titre indicatif ; l'interface de ces services évolue, suivez leur documentation pour le détail.
 
 Dans les deux cas, commencez par construire le site :
 
@@ -21,10 +21,11 @@ npm run check:build
 2. Choisissez l'envoi direct de fichiers (« Direct Upload ») et déposez le dossier `dist/` ; ou reliez un dépôt Git avec la commande de build `npm run build` et le dossier de sortie `dist`.
 3. Notez l'adresse HTTPS donnée au projet (de la forme `https://….pages.dev`).
 
-**Option B : GitHub Pages**
-1. Mettez le projet dans un dépôt GitHub.
-2. Dans les paramètres du dépôt, section Pages, choisissez comme source une publication depuis une branche ou une action GitHub qui construit le site et publie le contenu de `dist/`.
+**Option B : GitHub Pages** (retenue : le dépôt contient déjà le workflow `.github/workflows/deploy.yml`)
+1. Mettez le projet dans un dépôt GitHub dont la branche principale s'appelle `main` (un dépôt privé exige un abonnement payant pour GitHub Pages ; un dépôt public rend le code source visible, sans aucun secret : les clés ne sont jamais dans le code).
+2. Dans les paramètres du dépôt, section Pages, choisissez comme source **GitHub Actions**. À chaque envoi sur `main`, le workflow lance les tests, construit le site, vérifie la construction puis publie `dist/`.
 3. Notez l'adresse HTTPS donnée (de la forme `https://<compte>.github.io/<dépôt>/`). Elle comporte un sous-dossier : c'est prévu, l'application utilise des chemins relatifs.
+4. Si vous avez déjà une autre application sur le même compte, elle partage la **même origine** (`https://<compte>.github.io`) : le stockage du navigateur (bases locales, `localStorage`) est commun aux deux. Les noms utilisés ici (`batch-bebe`, clés `batch-bebe:…`) sont distincts ; vérifiez que l'autre application n'utilise pas les mêmes. Le service worker de chaque application ne contrôle que son sous-dossier.
 
 - [ ] **1.1** Ouvrir l'adresse HTTPS sur ordinateur : l'application s'affiche avec ses quatre onglets (Semaine, Courses, Batch, Réglages) et la police Nunito. Aucune erreur dans la console du navigateur.
 - [ ] **1.2** Actualiser la page, puis l'ouvrir depuis un sous-dossier si l'hébergeur en impose un : même résultat (pas de page blanche).
