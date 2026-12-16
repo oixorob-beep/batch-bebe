@@ -1,0 +1,12 @@
+{
+  "name": "batch-bebe-relay",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Relais d'import (Cloudflare Worker) : récupère une page web ou une image, sans rien stocker.",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}
