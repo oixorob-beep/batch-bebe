@@ -175,9 +175,10 @@ describe('BatchScreen', () => {
     const { user } = await setup()
     const { steps } = expected()
     expect(screen.getByText('10 min')).toBeInTheDocument()
-    expect(screen.getByText('Laver et éplucher les carottes.')).toBeInTheDocument()
+    // the shared note, then once more in each of the 12 dishes (« Par plat »)
+    expect(screen.getAllByText('Laver et éplucher les carottes.')).toHaveLength(1 + 12)
 
-    const items = screen.getByRole('list', { name: 'À préparer' })
+    const items = screen.getByRole('list', { name: 'Total à préparer' })
     expect(within(items).getByText('Carotte')).toBeInTheDocument()
     expect(within(items).getByText('600 g')).toBeInTheDocument()
     expect(steps[0].items).toEqual([{ foodId: 'carotte', grams: 600 }])
@@ -191,11 +192,11 @@ describe('BatchScreen', () => {
 
     await next(user)
     expect(screen.getByText('15 min')).toBeInTheDocument()
-    expect(screen.getByText("Cuire jusqu'à ce qu'elles soient tendres.")).toBeInTheDocument()
+    expect(screen.getAllByText("Cuire jusqu'à ce qu'elles soient tendres.").length).toBeGreaterThan(0)
 
     await next(user)
-    expect(screen.getByText('Mixer finement.')).toBeInTheDocument()
-    expect(screen.queryByText('À préparer')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Mixer finement.').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Total à préparer')).not.toBeInTheDocument()
   })
 
   it('falls back to the food id when the food is unknown', async () => {
@@ -209,8 +210,9 @@ describe('BatchScreen', () => {
       },
     }))
     await setup({ week })
-    expect(screen.getByText('inconnu')).toBeInTheDocument()
-    expect(screen.getByText('120 g')).toBeInTheDocument()
+    const total = within(screen.getByRole('list', { name: 'Total à préparer' }))
+    expect(total.getByText('inconnu')).toBeInTheDocument()
+    expect(total.getByText('120 g')).toBeInTheDocument()
   })
 
   it('the segmented progress bar has N segments', async () => {
@@ -570,3 +572,107 @@ describe('BatchScreen', () => {
     })
   })
 })
+
+/** Two dishes shared by several meals: A on the first 4 meals, B on the others; the fruit has no steps. */
+function sharedWeek(): Week {
+  const slots: Slot[] = ['midi', 'soir']
+  const a = makeRecipe('plat-a', 'midi', {
+    title: 'Soupe A',
+    steps: [
+      { op: 'vapeur', foodIds: ['carotte'], minutes: 15, note: 'Cuire A.' },
+      { op: 'portionner', foodIds: [], minutes: 5, note: 'Mettre A en boîtes.' },
+      { op: 'congeler', foodIds: [], minutes: 10, note: 'Étiqueter A.' },
+    ],
+  })
+  const b = makeRecipe('plat-b', 'soir', {
+    title: 'Purée B',
+    ingredients: [{ foodId: 'carotte', gramsPerPortion: 30 }],
+    steps: [
+      { op: 'vapeur', foodIds: ['carotte'], minutes: 10, note: 'Cuire B.' },
+      { op: 'portionner', foodIds: [], minutes: 5, note: '' },
+      { op: 'congeler', foodIds: [], minutes: 10, note: '' },
+    ],
+  })
+  const meals = DAYS.flatMap((day, d) =>
+    slots.map((slot, s) => ({
+      day,
+      slot,
+      main: d * 2 + s < 4 ? a : b,
+      fruit: makeRecipe(`fruit-${day}-${slot}`, 'fruit', { steps: [] }),
+      storage: assignStorage(day, slot),
+    })),
+  )
+  return { mondayISO: MONDAY, band: '9-12', meals, checked: [] }
+}
+
+describe('BatchScreen: « Par plat »', () => {
+  const dish = (title: string) => screen.getByText(title).closest('li') as HTMLElement
+
+  it('lists each dish of the step with its portions, quantities and notes, under the total list', async () => {
+    await setup({ week: sharedWeek() })
+    expect(screen.getByRole('heading', { level: 3, name: 'Total à préparer' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'Par plat' })).toBeInTheDocument()
+    const groups = within(screen.getByRole('list', { name: 'Par plat' }))
+    const a = within(dish('Soupe A'))
+    expect(a.getByText('4 portions')).toBeInTheDocument()
+    expect(a.getByText('Carotte')).toBeInTheDocument()
+    expect(a.getByText('200 g')).toBeInTheDocument() // 50 g (makeRecipe) x 4 meals
+    expect(a.getByText('Cuire A.')).toBeInTheDocument()
+    const b = within(dish('Purée B'))
+    expect(b.getByText('8 portions')).toBeInTheDocument()
+    expect(b.getByText('240 g')).toBeInTheDocument() // 30 g x 8 meals
+    expect(b.getByText('Cuire B.')).toBeInTheDocument()
+    // the fruit has no step here: only the two dishes
+    expect(groups.getAllByRole('listitem').filter((li) => li.matches('li[class*="rounded-"]'))).toHaveLength(2)
+    // the total list still holds the sum
+    expect(within(screen.getByRole('list', { name: 'Total à préparer' })).getByText('440 g')).toBeInTheDocument()
+  })
+
+  it('portionner shows how many portions go to the fridge and to the freezer', async () => {
+    const { user } = await setup({ week: sharedWeek() })
+    await next(user)
+    expect(screen.getByRole('heading', { level: 2, name: 'Portionner' })).toBeInTheDocument()
+    expect(within(dish('Soupe A')).getByText('4 portions : 3 au frigo, 1 au congélateur')).toBeInTheDocument()
+    expect(within(dish('Purée B')).getByText('8 portions : 0 au frigo, 8 au congélateur')).toBeInTheDocument()
+  })
+
+  it('congeler only counts the freezer meals', async () => {
+    const { user } = await setup({ week: sharedWeek() })
+    await next(user)
+    await next(user)
+    expect(screen.getByRole('heading', { level: 2, name: 'Congeler' })).toBeInTheDocument()
+    expect(within(dish('Soupe A')).getByText('1 portion : 0 au frigo, 1 au congélateur')).toBeInTheDocument()
+    expect(within(dish('Purée B')).getByText('8 portions : 0 au frigo, 8 au congélateur')).toBeInTheDocument()
+    expect(within(dish('Soupe A')).getByText('Étiqueter A.')).toBeInTheDocument()
+  })
+
+  it('keeps the text at 16 px or more (no text-xs / text-sm in the dish section)', async () => {
+    await setup({ week: sharedWeek() })
+    const section = screen.getByRole('list', { name: 'Par plat' })
+    for (const el of [section, ...section.querySelectorAll('*')]) {
+      expect(el.className, el.tagName).not.toMatch(/(^|\s)text-(xs|sm)(\s|$)/)
+    }
+  })
+
+  it('a dish title opens the recipe sheet, which closes with Fermer and gives the focus back', async () => {
+    const { user } = await setup({ week: sharedWeek() })
+    const trigger = screen.getByRole('button', { name: 'Voir la recette : Soupe A' })
+    expect(trigger.className).toMatch(/min-h-11/)
+    await user.click(trigger)
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading', { name: 'Soupe A' })).toBeInTheDocument()
+    expect(within(dialog).getByText('Congélation : oui')).toBeInTheDocument()
+    expect(within(dialog).getByText('Cuire A.')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Fermer' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+  })
+
+  it('keeps the sticky action bar and the stored position behaviour', async () => {
+    const { user } = await setup({ week: sharedWeek() })
+    expect(screen.getByTestId('batch-actions').className).toMatch(/sticky/)
+    await next(user)
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).index).toBe(1)
+  })
+})
+

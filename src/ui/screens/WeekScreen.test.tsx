@@ -979,4 +979,95 @@ describe('WeekScreen', () => {
       expect(await savedWeek(db)).toEqual(week)
     })
   })
+
+  describe('recipe sheet (« Voir la recette »)', () => {
+    it('opens a dialog with the title, texture, freezing, ingredients and steps in order', async () => {
+      const library = richLibrary('lib')
+      const week = await composeFrom(library)
+      const { user } = await setup({ library, weeks: [week] })
+      const meal = week.meals[0]
+      await screen.findByText(meal.main.title)
+
+      await user.click(screen.getByRole('button', { name: `Voir la recette : ${meal.main.title}` }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByRole('heading', { name: meal.main.title })).toBeInTheDocument()
+      expect(within(dialog).getByText(meal.main.textures[BAND] === 'ecrase' ? 'écrasé' : 'morceaux')).toBeInTheDocument()
+      expect(within(dialog).getByText('Congélation : oui')).toBeInTheDocument()
+
+      const ingredients = within(within(dialog).getByRole('region', { name: 'Ingrédients' }))
+      expect(ingredients.getAllByRole('listitem')).toHaveLength(meal.main.ingredients.length)
+      expect(ingredients.getByText('80 g par portion')).toBeInTheDocument()
+      expect(ingredients.getByText('Pomme de terre')).toBeInTheDocument()
+
+      const steps = within(within(dialog).getByRole('region', { name: 'Étapes' })).getAllByRole('listitem')
+      expect(steps).toHaveLength(meal.main.steps.length)
+      expect(steps[0]).toHaveTextContent('Cuire à la casserole')
+      expect(steps[0]).toHaveTextContent('15 min')
+      expect(steps[0]).toHaveTextContent('Cuire doucement.')
+      expect(within(steps[0]).getByRole('img', { name: 'Casserole' })).toBeInTheDocument()
+    })
+
+    it('shows « Congélation : non » for a recipe that cannot be frozen', async () => {
+      const week = makeWeek(MONDAY, 'w')
+      week.meals[0] = { ...week.meals[0], main: { ...week.meals[0].main, freezable: false } }
+      const { user } = await setup({ settings: { band: '9-12' }, weeks: [week] })
+      await user.click(await screen.findByRole('button', { name: `Voir la recette : ${week.meals[0].main.title}` }))
+      expect(within(await screen.findByRole('dialog')).getByText('Congélation : non')).toBeInTheDocument()
+    })
+
+    it('closes with Fermer and gives the focus back to the button', async () => {
+      const week = makeWeek(MONDAY, 'w')
+      const { user } = await setup({ settings: { band: '9-12' }, weeks: [week] })
+      const button = await screen.findByRole('button', { name: `Voir la recette : ${week.meals[0].main.title}` })
+      await user.click(button)
+      const dialog = await screen.findByRole('dialog')
+      await user.click(within(dialog).getByRole('button', { name: 'Fermer' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(button).toHaveFocus()
+    })
+
+    it('closes with the Escape key and gives the focus back', async () => {
+      const week = makeWeek(MONDAY, 'w')
+      const { user } = await setup({ settings: { band: '9-12' }, weeks: [week] })
+      const button = await screen.findByRole('button', { name: `Voir la recette : ${week.meals[1].main.title}` })
+      await user.click(button)
+      await screen.findByRole('dialog')
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(button).toHaveFocus()
+    })
+
+    it('opens from the keyboard (Enter on the focused button)', async () => {
+      const week = makeWeek(MONDAY, 'w')
+      const { user } = await setup({ settings: { band: '9-12' }, weeks: [week] })
+      const button = await screen.findByRole('button', { name: `Voir la recette : ${week.meals[0].main.title}` })
+      button.focus()
+      await user.keyboard('{Enter}')
+      expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    })
+
+    it('is offered on every meal card in both views, for the dish and for the fruit', async () => {
+      const TUESDAY = new Date(2026, 11, 15, 10)
+      const current = await composeFrom(richLibrary('cur'))
+      const next = { ...(await composeFrom(richLibrary('nxt'))), mondayISO: '2026-12-21' }
+      const { user } = await setup({ weeks: [current, next], now: TUESDAY })
+      await screen.findByText(current.meals[0].main.title)
+      // current (read-only) view
+      expect(screen.getAllByRole('button', { name: /^Voir la recette : / })).toHaveLength(24)
+      await user.click(screen.getByRole('button', { name: `Voir la recette : ${current.meals[3].fruit.title}` }))
+      expect(within(await screen.findByRole('dialog')).getByRole('heading', { name: current.meals[3].fruit.title })).toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      // next-week view
+      await user.click(screen.getByRole('button', { name: 'Semaine prochaine' }))
+      await screen.findByText(next.meals[0].main.title)
+      expect(screen.getAllByRole('button', { name: /^Voir la recette : / })).toHaveLength(24)
+    })
+
+    it('the buttons are at least 44 px tall', async () => {
+      await setup({ settings: { band: '9-12' }, weeks: [makeWeek(MONDAY, 'w')] })
+      await screen.findByText('Recette w-main-lundi-midi')
+      for (const b of screen.getAllByRole('button', { name: /^Voir la recette : / })) expect(b).toHaveClass('min-h-11')
+    })
+  })
 })

@@ -4,20 +4,14 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Button } from '../../components/ui/button'
 import { buildBatchSequence, type BatchStep, type MealRef } from '../../domain/batch'
 import { defrostPlan } from '../../domain/storage'
-import type { Day, Food, Slot, Week } from '../../domain/types'
+import type { Day, Food, Recipe, Slot, Week } from '../../domain/types'
 import { STEP_PREFIX, stepKey } from '../batchProgress'
+import { formatDuration } from '../format'
+import { RecipeSheet } from '../RecipeSheet'
 import { useAppState } from '../services'
 import { Pictogram, PICTOGRAMS } from '../visuals'
 
-/** « 45 min », « 1 h », « 1 h 10 » : minutes arrondies à l'entier supérieur. */
-export function formatDuration(minutes: number): string {
-  const total = Number.isFinite(minutes) ? Math.max(0, Math.ceil(minutes)) : 0
-  const hours = Math.floor(total / 60)
-  const rest = total % 60
-  if (hours === 0) return `${rest} min`
-  if (rest === 0) return `${hours} h`
-  return `${hours} h ${String(rest).padStart(2, '0')}`
-}
+export { formatDuration }
 
 const DAY_SHORT: Record<Day, string> = {
   lundi: 'Lun.',
@@ -151,10 +145,14 @@ function EmptyState({ onGoToWeek }: { onGoToWeek?: () => void }) {
   )
 }
 
-function StepCard({ step, foods }: { step: BatchStep; foods: Food[] }) {
+const portionsText = (n: number): string => `${n} portion${n > 1 ? 's' : ''}`
+
+function StepCard({ step, foods, week }: { step: BatchStep; foods: Food[]; week: Week }) {
   const { bg, fg } = PICTOGRAMS[step.op]
   const nameOf = (foodId: string): string => foods.find((f) => f.id === foodId)?.name ?? foodId
-  const hasBody = step.notes.length > 0 || step.items.length > 0 || step.serves.length > 0
+  const hasBody = step.notes.length > 0 || step.items.length > 0 || step.serves.length > 0 || step.groups.length > 0
+  const recipeById = (id: string): Recipe | undefined =>
+    week.meals.flatMap((m) => [m.main, m.fruit]).find((r) => r?.id === id)
 
   return (
     <>
@@ -185,8 +183,8 @@ function StepCard({ step, foods }: { step: BatchStep; foods: Food[] }) {
 
           {step.items.length > 0 && (
             <div className="flex flex-col gap-1">
-              <h3 className="text-base font-extrabold text-encre">À préparer</h3>
-              <ul aria-label="À préparer" className="flex flex-col">
+              <h3 className="text-base font-extrabold text-encre">Total à préparer</h3>
+              <ul aria-label="Total à préparer" className="flex flex-col">
                 {step.items.map((item) => (
                   <li
                     key={item.foodId}
@@ -196,6 +194,58 @@ function StepCard({ step, foods }: { step: BatchStep; foods: Food[] }) {
                     <span className="shrink-0 font-bold text-texte-secondaire tabular-nums">{item.grams} g</span>
                   </li>
                 ))}
+              </ul>
+            </div>
+          )}
+
+          {step.groups.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <h3 className="text-base font-extrabold text-encre">Par plat</h3>
+              <ul aria-label="Par plat" className="flex flex-col gap-3">
+                {step.groups.map((group) => {
+                  const recipe = recipeById(group.recipeId)
+                  const title = <span className="text-base font-extrabold text-encre">{group.title}</span>
+                  return (
+                    <li key={group.recipeId} className="flex flex-col gap-1 rounded-[14px] border border-bordure bg-fond p-3">
+                      {recipe ? (
+                        <RecipeSheet recipe={recipe} band={week.band} foods={foods}>
+                          <button
+                            type="button"
+                            aria-label={`Voir la recette : ${group.title}`}
+                            className="-mx-1 -my-1 flex min-h-11 items-center rounded-lg px-1 text-left underline decoration-sauge decoration-2 underline-offset-4 focus-visible:outline-2 focus-visible:outline-sauge"
+                          >
+                            {title}
+                          </button>
+                        </RecipeSheet>
+                      ) : (
+                        title
+                      )}
+                      <p className="text-base font-semibold text-encre">
+                        {portionsText(group.meals)}
+                        {group.storageCounts &&
+                          ` : ${group.storageCounts.frigo} au frigo, ${group.storageCounts.congelateur} au congélateur`}
+                      </p>
+                      {group.items.length > 0 && (
+                        <ul aria-label={`Quantités : ${group.title}`} className="flex flex-col">
+                          {group.items.map((item) => (
+                            <li
+                              key={item.foodId}
+                              className="flex items-baseline justify-between gap-3 border-t border-bordure py-1.5 text-base first:border-t-0"
+                            >
+                              <span className="text-encre">{nameOf(item.foodId)}</span>
+                              <span className="shrink-0 font-bold text-texte-secondaire tabular-nums">{item.grams} g</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {group.notes.map((note) => (
+                        <p key={note} className="text-base leading-snug text-texte-secondaire">
+                          {note}
+                        </p>
+                      ))}
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           )}
@@ -365,7 +415,7 @@ function Session({
         ))}
       </div>
 
-      <StepCard step={step} foods={foods} />
+      <StepCard step={step} foods={foods} week={week} />
 
       {unsupported && (
         <p className="text-center text-base text-texte-secondaire">L&apos;écran peut s&apos;éteindre pendant la cuisine.</p>

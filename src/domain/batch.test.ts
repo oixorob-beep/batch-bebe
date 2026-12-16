@@ -237,3 +237,123 @@ describe('buildBatchSequence', () => {
     expect(buildBatchSequence(empty)).toEqual({ steps: [], totalMinutes: 0 })
   })
 })
+
+describe('buildBatchSequence: groups per recipe', () => {
+  const a = recipe(
+    'a',
+    'midi',
+    [
+      { foodId: 'carotte', gramsPerPortion: 40 },
+      { foodId: 'poulet', gramsPerPortion: 5 },
+    ],
+    [step('vapeur', 15, ['carotte'], 'Sans sel'), step('portionner', 5, [], 'Étiqueter')],
+  )
+  const b = recipe(
+    'b',
+    'soir',
+    [
+      { foodId: 'carotte', gramsPerPortion: 25 },
+      { foodId: 'navet', gramsPerPortion: 30 },
+    ],
+    [step('vapeur', 10, ['carotte', 'navet'], 'Couvrir'), step('portionner', 5)],
+  )
+  const fruit = recipe('f', 'fruit', [{ foodId: 'pomme', gramsPerPortion: 50 }], [step('vapeur', 8, ['pomme']), step('portionner', 3)])
+
+  // a at the first 4 meals, b at the others; the same fruit everywhere
+  const week = (storageFor: (i: number) => Meal['storage'] = () => 'frigo') =>
+    makeWeek((i) => (i < 4 ? a : b), () => fruit, storageFor)
+
+  it('has one group per recipe with a member step in the operation, in week order', () => {
+    const vapeur = buildBatchSequence(week()).steps.find((s) => s.op === 'vapeur')!
+    expect(vapeur.groups.map((g) => g.recipeId)).toEqual(['a', 'f', 'b'])
+    expect(vapeur.groups.map((g) => g.title)).toEqual(['a', 'f', 'b'])
+  })
+
+  it('scales each group by the number of meals using the recipe, for the step foods only', () => {
+    const vapeur = buildBatchSequence(week()).steps.find((s) => s.op === 'vapeur')!
+    const [ga, gf, gb] = vapeur.groups
+    expect(ga.meals).toBe(4)
+    expect(ga.items).toEqual([{ foodId: 'carotte', grams: 160 }]) // poulet is not cited by the step
+    expect(gf.meals).toBe(12)
+    expect(gf.items).toEqual([{ foodId: 'pomme', grams: 600 }])
+    expect(gb.meals).toBe(8)
+    expect(gb.items).toEqual([{ foodId: 'carotte', grams: 200 }, { foodId: 'navet', grams: 240 }])
+  })
+
+  it('groups add up to the items of the step (integer grams)', () => {
+    for (const step of buildBatchSequence(week()).steps) {
+      const sum = new Map<string, number>()
+      for (const g of step.groups) for (const i of g.items) sum.set(i.foodId, (sum.get(i.foodId) ?? 0) + i.grams)
+      expect([...sum].sort()).toEqual(step.items.map((i) => [i.foodId, i.grams]).sort())
+    }
+  })
+
+  it('serves lists the meals of the recipe in week order, and the top-level fields are unchanged', () => {
+    const result = buildBatchSequence(week())
+    const vapeur = result.steps.find((s) => s.op === 'vapeur')!
+    expect(vapeur.groups[0].serves).toEqual([
+      { day: 'lundi', slot: 'midi' },
+      { day: 'lundi', slot: 'soir' },
+      { day: 'mardi', slot: 'midi' },
+      { day: 'mardi', slot: 'soir' },
+    ])
+    expect(vapeur.groups[2].serves[0]).toEqual({ day: 'mercredi', slot: 'midi' })
+    expect(vapeur.serves).toHaveLength(12)
+    expect(vapeur.minutes).toBe(15)
+    expect(vapeur.notes).toEqual(['Sans sel', 'Couvrir'])
+    expect(vapeur.items.find((i) => i.foodId === 'carotte')?.grams).toBe(360)
+  })
+
+  it('notes are the distinct non-empty notes of the recipe itself', () => {
+    const vapeur = buildBatchSequence(week()).steps.find((s) => s.op === 'vapeur')!
+    expect(vapeur.groups[0].notes).toEqual(['Sans sel'])
+    expect(vapeur.groups[1].notes).toEqual([])
+    expect(vapeur.groups[2].notes).toEqual(['Couvrir'])
+    const twice = recipe('t', 'midi', [], [step('four', 5, [], 'Retourner'), step('four', 5, [], 'Retourner'), step('four', 5, [], '')])
+    const four = buildBatchSequence(makeWeek(() => twice, () => emptyFruit)).steps[0]
+    expect(four.groups[0].notes).toEqual(['Retourner'])
+  })
+
+  it('portionner groups carry the number of portions going to the fridge and to the freezer', () => {
+    // meals 0, 1 and 8 are freezer meals; a is used by meals 0-3, b by the rest
+    const result = buildBatchSequence(week((i) => (i === 0 || i === 1 || i === 8 ? 'congelateur' : 'frigo')))
+    const portion = result.steps.find((s) => s.op === 'portionner')!
+    const byId = Object.fromEntries(portion.groups.map((g) => [g.recipeId, g]))
+    expect(byId.a.meals).toBe(4)
+    expect(byId.a.storageCounts).toEqual({ frigo: 2, congelateur: 2 })
+    expect(byId.b.storageCounts).toEqual({ frigo: 7, congelateur: 1 })
+    expect(byId.b.meals).toBe(8)
+    expect(byId.f.storageCounts).toEqual({ frigo: 9, congelateur: 3 })
+    for (const g of portion.groups) expect(g.storageCounts!.frigo + g.storageCounts!.congelateur).toBe(g.meals)
+  })
+
+  it('other operations have no storageCounts', () => {
+    const vapeur = buildBatchSequence(week()).steps.find((s) => s.op === 'vapeur')!
+    for (const g of vapeur.groups) expect(g.storageCounts).toBeUndefined()
+  })
+
+  it('congeler groups only count the freezer meals', () => {
+    const c = recipe('c', 'midi', [{ foodId: 'carotte', gramsPerPortion: 10 }], [step('vapeur', 5, ['carotte']), step('congeler', 8, ['carotte'], 'Étiqueter')])
+    const result = buildBatchSequence(makeWeek(() => c, () => emptyFruit, (i) => (i < 3 ? 'congelateur' : 'frigo')))
+    const freeze = result.steps.find((s) => s.op === 'congeler')!
+    expect(freeze.groups).toHaveLength(1)
+    expect(freeze.groups[0].meals).toBe(3)
+    expect(freeze.groups[0].storageCounts).toEqual({ frigo: 0, congelateur: 3 })
+    expect(freeze.groups[0].items).toEqual([{ foodId: 'carotte', grams: 30 }])
+    expect(freeze.groups[0].serves).toEqual([
+      { day: 'lundi', slot: 'midi' },
+      { day: 'lundi', slot: 'soir' },
+      { day: 'mardi', slot: 'midi' },
+    ])
+    // while vapeur counts all 12 meals
+    expect(result.steps.find((s) => s.op === 'vapeur')!.groups[0].meals).toBe(12)
+  })
+
+  it('a recipe without a step for the operation has no group in it', () => {
+    const onlyA = recipe('x', 'midi', [], [step('four', 20)])
+    const result = buildBatchSequence(makeWeek((i) => (i === 0 ? onlyA : a), () => emptyFruit))
+    const four = result.steps.find((s) => s.op === 'four')!
+    expect(four.groups.map((g) => g.recipeId)).toEqual(['x'])
+  })
+})
+

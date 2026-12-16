@@ -5,6 +5,21 @@ export interface MealRef {
   slot: Slot
 }
 
+/** Part d'une recette dans une étape du déroulé (« Par plat »). */
+export interface BatchGroup {
+  recipeId: string
+  title: string
+  /** Aliments de cette recette cités par l'étape, quantités mises à l'échelle (grammes × repas qui la consomment). */
+  items: { foodId: string; grams: number }[]
+  /** Nombre de repas qui consomment la recette (pour `congeler` : seulement ceux du congélateur). */
+  meals: number
+  serves: MealRef[]
+  /** Notes distinctes et non vides des étapes de cette recette pour l'opération. */
+  notes: string[]
+  /** Portions de la recette rangées au frigo ou au congélateur (étapes `portionner` et `congeler` seulement). */
+  storageCounts?: { frigo: number; congelateur: number }
+}
+
 export interface BatchStep {
   /** Nom de l'opération : stable et unique, une seule étape par opération. */
   id: string
@@ -14,6 +29,8 @@ export interface BatchStep {
   items: { foodId: string; grams: number }[]
   serves: MealRef[]
   notes: string[]
+  /** Une entrée par recette qui a une étape pour cette opération, dans l'ordre de la semaine. */
+  groups: BatchGroup[]
 }
 
 export const OPERATION_ORDER: Operation[] = [
@@ -68,16 +85,27 @@ export function buildBatchSequence(week: Week): { steps: BatchStep[]; totalMinut
   for (const op of OPERATION_ORDER) {
     const served = new Set<Meal>()
     // recette (par id) -> nombre de repas concernés, dans l'ordre de première apparition
-    const mealCount = new Map<string, { recipe: Recipe; meals: number }>()
+    const mealCount = new Map<
+      string,
+      { recipe: Recipe; meals: number; serves: MealRef[]; frigo: number; congelateur: number }
+    >()
 
     for (const meal of meals) {
       if (!countsFor(op, meal)) continue
       for (const recipe of recipesOf(meal)) {
         if (!(recipe.steps ?? []).some((s) => s.op === op)) continue
         served.add(meal)
-        const entry = mealCount.get(recipe.id)
-        if (entry) entry.meals += 1
-        else mealCount.set(recipe.id, { recipe, meals: 1 })
+        let entry = mealCount.get(recipe.id)
+        if (!entry) {
+          entry = { recipe, meals: 0, serves: [], frigo: 0, congelateur: 0 }
+          mealCount.set(recipe.id, entry)
+        }
+        entry.meals += 1
+        if (!entry.serves.some((r) => r.day === meal.day && r.slot === meal.slot)) {
+          entry.serves.push({ day: meal.day, slot: meal.slot })
+        }
+        if (meal.storage === 'congelateur') entry.congelateur += 1
+        else entry.frigo += 1
       }
     }
     if (served.size === 0) continue
@@ -89,19 +117,44 @@ export function buildBatchSequence(week: Week): { steps: BatchStep[]; totalMinut
       }
     }
 
-    const grams = new Map<string, number>()
-    for (const { recipe, step, meals: count } of members) {
+    const toItems = (grams: Map<string, number>): { foodId: string; grams: number }[] =>
+      [...grams.entries()]
+        .map(([foodId, g]) => ({ foodId, grams: Math.ceil(g - 1e-6) }))
+        .filter((i) => i.grams > 0)
+        .sort((a, b) => (a.foodId < b.foodId ? -1 : a.foodId > b.foodId ? 1 : 0))
+    const addGrams = (target: Map<string, number>, recipe: Recipe, step: RecipeStep, count: number): void => {
       for (const foodId of step.foodIds ?? []) {
         const perPortion = (recipe.ingredients ?? [])
           .filter((i) => i.foodId === foodId)
           .reduce((sum, i) => sum + i.gramsPerPortion, 0)
-        grams.set(foodId, (grams.get(foodId) ?? 0) + perPortion * count)
+        target.set(foodId, (target.get(foodId) ?? 0) + perPortion * count)
       }
     }
-    const items = [...grams.entries()]
-      .map(([foodId, g]) => ({ foodId, grams: Math.ceil(g - 1e-6) }))
-      .filter((i) => i.grams > 0)
-      .sort((a, b) => (a.foodId < b.foodId ? -1 : a.foodId > b.foodId ? 1 : 0))
+
+    const grams = new Map<string, number>()
+    for (const { recipe, step, meals: count } of members) addGrams(grams, recipe, step, count)
+    const items = toItems(grams)
+
+    const groups: BatchGroup[] = [...mealCount.values()].map((entry) => {
+      const own = members.filter((m) => m.recipe.id === entry.recipe.id)
+      const groupGrams = new Map<string, number>()
+      const groupNotes: string[] = []
+      for (const { step, recipe, meals: count } of own) {
+        addGrams(groupGrams, recipe, step, count)
+        if (step.note && !groupNotes.includes(step.note)) groupNotes.push(step.note)
+      }
+      return {
+        recipeId: entry.recipe.id,
+        title: entry.recipe.title,
+        items: toItems(groupGrams),
+        meals: entry.meals,
+        serves: entry.serves,
+        notes: groupNotes,
+        ...((op === 'portionner' || op === 'congeler') && {
+          storageCounts: { frigo: entry.frigo, congelateur: entry.congelateur },
+        }),
+      }
+    })
 
     const notes: string[] = []
     for (const { step } of members) {
@@ -116,6 +169,7 @@ export function buildBatchSequence(week: Week): { steps: BatchStep[]; totalMinut
       items,
       serves: [...served].map((m) => ({ day: m.day, slot: m.slot })),
       notes,
+      groups,
     })
   }
 

@@ -1,5 +1,5 @@
 import { cn } from 'cn'
-import { Bookmark, Check, Loader2, RefreshCw, Snowflake, Sparkles } from 'lucide-react'
+import { Bookmark, BookOpen, Check, Loader2, RefreshCw, Snowflake, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { makeBudget, makeGenerator, type GenerationBudget } from '../../ai/generate'
 import { Button } from '../../components/ui/button'
@@ -16,9 +16,10 @@ import { AGE_BANDS } from '../../domain/ages'
 import { composeWeek, replaceMeal, WeekIncompleteError } from '../../domain/planner'
 import { eatingMonday, planningMonday, seasonalHighlights, seasonMonthOf } from '../../domain/season'
 import { defrostPlan } from '../../domain/storage'
-import type { AgeBandId, Day, Meal, Recipe, Week } from '../../domain/types'
+import type { AgeBandId, Day, Food, Meal, Recipe, Week } from '../../domain/types'
 import { clearStoredBatchStep, hasStoredBatchStep } from '../batchProgress'
 import { describeGenerationError, NO_KEY_MESSAGE, SAVE_WEEK_MESSAGE } from '../errors'
+import { RecipeSheet } from '../RecipeSheet'
 import { useAppState, usePhotoUrl, useServices, type GenerationTarget } from '../services'
 import { RecipeThumb, TextureChip } from '../visuals'
 
@@ -56,6 +57,9 @@ function MealThumb({ recipe }: { recipe: Recipe }) {
   )
 }
 
+const SEE_RECIPE =
+  'inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-sauge hover:bg-lisse-fond focus-visible:outline-2 focus-visible:outline-sauge'
+
 function MealRow({
   meal,
   index,
@@ -64,6 +68,7 @@ function MealRow({
   busy,
   locked,
   readOnly,
+  foods,
   onReplace,
   onKeep,
 }: {
@@ -76,6 +81,7 @@ function MealRow({
   locked: boolean
   /** Semaine en cours : lecture seule, ni « Remplacer » ni « Garder ». */
   readOnly: boolean
+  foods: Food[]
   onReplace: (index: number) => void
   onKeep: (recipes: Recipe[]) => void
 }) {
@@ -95,6 +101,19 @@ function MealRow({
         </p>
         <p className="text-base leading-snug font-bold text-encre">{meal.main.title}</p>
         <p className="text-sm leading-snug text-texte-secondaire">{`+ ${meal.fruit.title}`}</p>
+        <div className="mt-1 -ml-2 flex flex-wrap items-center gap-x-1">
+          <RecipeSheet recipe={meal.main} band={band} foods={foods}>
+            <button type="button" aria-label={`Voir la recette : ${meal.main.title}`} className={SEE_RECIPE}>
+              <BookOpen width={18} height={18} aria-hidden="true" />
+              Voir la recette
+            </button>
+          </RecipeSheet>
+          <RecipeSheet recipe={meal.fruit} band={band} foods={foods}>
+            <button type="button" aria-label={`Voir la recette : ${meal.fruit.title}`} className={SEE_RECIPE}>
+              Voir le fruit
+            </button>
+          </RecipeSheet>
+        </div>
         {!readOnly &&
           (unsaved.length > 0 ? (
             <button
@@ -530,6 +549,7 @@ export function WeekScreen({ onStartSession }: { onStartSession: () => void }) {
                       busy={busy}
                       locked={dbError !== null}
                       readOnly={readOnly}
+                      foods={foods}
                       onReplace={(i) => void replaceAt(i)}
                       onKeep={(recipes) => void keep(recipes)}
                     />
