@@ -18,6 +18,12 @@ const food = (id: string, name: string, aisle: Aisle, extra: Partial<Food> = {})
 const foods: Food[] = [
   food('carotte', 'Carotte', 'fruits-legumes', { pieceGrams: 80 }),
   food('poire', 'Poire', 'fruits-legumes', { category: 'fruit', pieceGrams: 180 }),
+  food('navet', 'Navet', 'fruits-legumes', { pieceGrams: 85 }),
+  food('courgette', 'Courgette', 'fruits-legumes', {
+    seasonMonths: [6, 7, 8, 9],
+    pieceGrams: 250,
+    frozenAvailable: true,
+  }),
   food('poulet', 'Poulet', 'viandes-poissons', { category: 'viande' }),
   food('yaourt', 'Yaourt nature', 'cremerie', { category: 'laitier' }),
   food('riz', 'Riz', 'epicerie', { category: 'feculent' }),
@@ -116,7 +122,7 @@ describe('buildShoppingList', () => {
     expect(groups.map((g) => g.label)).toEqual([
       'Fruits et légumes',
       'Viandes et poissons',
-      'Crèmerie',
+      'Crémerie',
       'Épicerie',
       'Surgelés',
     ])
@@ -155,12 +161,76 @@ describe('buildShoppingList', () => {
   })
 
   it('computes pieces from the total before rounding', () => {
-    const main = recipe('m', 'midi', [{ foodId: 'carotte', gramsPerPortion: 6.5 }])
+    const main = recipe('m', 'midi', [{ foodId: 'navet', gramsPerPortion: 6.75 }])
     const fruit = recipe('f', 'fruit', [{ foodId: 'riz', gramsPerPortion: 10 }])
     const week = makeWeek(() => main, () => fruit)
-    const carotte = find(buildShoppingList(week, foods), 'carotte')
-    expect(carotte?.grams).toBe(80) // 78 -> 80
-    expect(carotte?.pieces).toBe(1) // ceil(78 / 80)
+    const navet = find(buildShoppingList(week, foods), 'navet')
+    expect(navet?.grams).toBe(90) // 12 x 6.75 = 81 -> 90
+    expect(navet?.pieces).toBe(1) // ceil(81 / 85) ; depuis les 90 g arrondis, on aurait 2
+  })
+
+  it('does not round the sum twice when float noise leaves a total just above a multiple of 10', () => {
+    // 0.3 + 7.9 + 1.8 = 10.000000000000002 en flottant : doit rester 10 g, pas 20 g.
+    // (couvre aussi le même aliment présent plusieurs fois dans une recette)
+    const main = recipe('m', 'midi', [
+      { foodId: 'poulet', gramsPerPortion: 0.3 },
+      { foodId: 'poulet', gramsPerPortion: 7.9 },
+      { foodId: 'poulet', gramsPerPortion: 1.8 },
+    ])
+    const week = makeWeek(() => main, () => recipe('f', 'fruit', []))
+    const oneMeal: Week = { ...week, meals: week.meals.slice(0, 1) }
+    expect(find(buildShoppingList(oneMeal, foods), 'poulet')?.grams).toBe(10)
+  })
+
+  it('sums a food that appears twice in a recipe and in both main and fruit recipes', () => {
+    const main = recipe('m', 'midi', [
+      { foodId: 'poire', gramsPerPortion: 10 },
+      { foodId: 'poire', gramsPerPortion: 10 },
+    ])
+    const fruit = recipe('f', 'fruit', [{ foodId: 'poire', gramsPerPortion: 60 }])
+    const week = makeWeek(() => main, () => fruit)
+    expect(find(buildShoppingList(week, foods), 'poire')?.grams).toBe(960) // 12 x (10 + 10 + 60)
+  })
+
+  it('handles a week with fewer than 12 meals', () => {
+    const main = recipe('m', 'midi', [{ foodId: 'poulet', gramsPerPortion: 50 }])
+    const fruit = recipe('f', 'fruit', [{ foodId: 'poire', gramsPerPortion: 60 }])
+    const week = makeWeek(() => main, () => fruit)
+    const three: Week = { ...week, meals: week.meals.slice(0, 3) }
+    const groups = buildShoppingList(three, foods)
+    expect(find(groups, 'poulet')?.grams).toBe(150)
+    expect(find(groups, 'poire')?.grams).toBe(180)
+  })
+
+  it('skips foods whose total is zero or negative', () => {
+    const main = recipe('m', 'midi', [
+      { foodId: 'poulet', gramsPerPortion: 0 },
+      { foodId: 'riz', gramsPerPortion: -5 },
+      { foodId: 'carotte', gramsPerPortion: 10 },
+    ])
+    const groups = buildShoppingList(
+      makeWeek(() => main, () => recipe('f', 'fruit', [])),
+      foods,
+    )
+    expect(groups.flatMap((g) => g.items).map((i) => i.foodId)).toEqual(['carotte'])
+  })
+
+  it('never gives pieces for frozen items, even when the food has pieceGrams', () => {
+    const main = recipe('m', 'midi', [{ foodId: 'courgette', gramsPerPortion: 20 }])
+    const fruit = recipe('f', 'fruit', [{ foodId: 'poire', gramsPerPortion: 60 }])
+    // Décembre : la courgette (pieceGrams 250) est hors saison, achetée surgelée au poids.
+    const winter = buildShoppingList(
+      makeWeek(() => main, () => fruit, '2026-12-14'),
+      foods,
+    )
+    const frozen = find(winter, 'courgette')
+    expect(frozen).toEqual({ foodId: 'courgette', name: 'Courgette', grams: 240, frozen: true })
+    expect(frozen && 'pieces' in frozen).toBe(false)
+    expect(shoppingToText(winter)).toContain('- Courgette : 240 g (surgelé)')
+
+    // Juillet : en saison, fraîche, avec ses pièces.
+    const summer = find(buildShoppingList(makeWeek(() => main, () => fruit, '2026-07-06'), foods), 'courgette')
+    expect(summer).toEqual({ foodId: 'courgette', name: 'Courgette', grams: 240, pieces: 1, frozen: false })
   })
 
   it('marks out-of-season frozen substitutes as frozen and files them under surgeles', () => {

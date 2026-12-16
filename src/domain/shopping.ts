@@ -22,7 +22,7 @@ export interface ShoppingGroup {
 const AISLES: { aisle: Aisle; label: string }[] = [
   { aisle: 'fruits-legumes', label: 'Fruits et légumes' },
   { aisle: 'viandes-poissons', label: 'Viandes et poissons' },
-  { aisle: 'cremerie', label: 'Crèmerie' },
+  { aisle: 'cremerie', label: 'Crémerie' },
   { aisle: 'epicerie', label: 'Épicerie' },
   { aisle: 'surgeles', label: 'Surgelés' },
 ]
@@ -54,6 +54,7 @@ export function buildShoppingList(week: Week, foods: Food[]): ShoppingGroup[] {
   for (const [foodId, rawTotal] of totals) {
     const food = byId.get(foodId) as Food
     const total = clean(rawTotal)
+    if (total <= 0) continue
     const frozen = isFrozenSubstitute(food, month)
     const item: ShoppingItem = {
       foodId,
@@ -61,7 +62,7 @@ export function buildShoppingList(week: Week, foods: Food[]): ShoppingGroup[] {
       grams: Math.ceil(total / 10) * 10,
       frozen,
     }
-    if (food.pieceGrams !== undefined && food.pieceGrams > 0) {
+    if (!frozen && food.pieceGrams !== undefined && food.pieceGrams > 0) {
       item.pieces = Math.ceil(total / food.pieceGrams)
     }
     const aisle: Aisle = frozen ? 'surgeles' : food.aisle
