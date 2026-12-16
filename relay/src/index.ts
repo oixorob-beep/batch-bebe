@@ -11,6 +11,11 @@
 export interface Env {
   /** Origine(s) autorisée(s), séparées par des virgules. */
   ALLOWED_ORIGIN: string
+  /**
+   * Jeton partagé optionnel (secret Wrangler). S'il est défini et non vide, toute
+   * requête autre que OPTIONS doit porter l'en-tête X-Relay-Token égal à ce jeton.
+   */
+  RELAY_TOKEN?: string
 }
 
 const MAX_BYTES = 2 * 1024 * 1024
@@ -23,6 +28,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 type Mode = 'html' | 'image'
 type ErrorCode =
   | 'forbidden-origin'
+  | 'forbidden-token'
   | 'method-not-allowed'
   | 'invalid-request'
   | 'too-large'
@@ -65,6 +71,20 @@ function allowedOrigins(env: Env): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
+}
+
+/** Comparaison à temps constant : on compare les condensats SHA-256 des deux valeurs. */
+async function tokenMatches(provided: string | null, expected: string): Promise<boolean> {
+  const enc = new TextEncoder()
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(provided ?? '')),
+    crypto.subtle.digest('SHA-256', enc.encode(expected)),
+  ])
+  const x = new Uint8Array(a)
+  const y = new Uint8Array(b)
+  let diff = provided === null ? 1 : 0
+  for (let i = 0; i < x.length; i++) diff |= x[i]! ^ y[i]!
+  return diff === 0
 }
 
 // ---------------------------------------------------------------------------
@@ -289,6 +309,16 @@ function mediaType(contentType: string | null): string {
   return (contentType ?? '').split(';')[0]!.trim().toLowerCase()
 }
 
+const RASTER_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'])
+
+/** Type d'image normalisé, ou null s'il n'est pas dans la liste (SVG et valeurs ambiguës refusés). */
+function rasterType(contentType: string | null): string | null {
+  const bare = (contentType ?? '').split(';')[0]!
+  if (bare.includes(',')) return null // plusieurs types déclarés : ambigu
+  const type = bare.trim().toLowerCase()
+  return RASTER_TYPES.has(type) ? type : null
+}
+
 function decodeBody(bytes: Uint8Array, contentType: string | null): string {
   const m = /charset\s*=\s*"?([^;"\s]+)/i.exec(contentType ?? '')
   const charset = (m?.[1] ?? 'utf-8').toLowerCase()
@@ -309,9 +339,13 @@ export async function handleRequest(req: Request, env: Env, fetchImpl: typeof fe
   if (req.method === 'OPTIONS') {
     const h = corsHeaders(origin)
     h.set('Access-Control-Allow-Methods', 'GET, OPTIONS')
-    h.set('Access-Control-Allow-Headers', 'Content-Type')
+    h.set('Access-Control-Allow-Headers', 'Content-Type, X-Relay-Token')
     h.set('Access-Control-Max-Age', '86400')
     return new Response(null, { status: 204, headers: h })
+  }
+  const expectedToken = env.RELAY_TOKEN ?? ''
+  if (expectedToken !== '' && !(await tokenMatches(req.headers.get('X-Relay-Token'), expectedToken))) {
+    return errorResponse(403, 'forbidden-token', 'Le jeton du relais est absent ou incorrect.', origin)
   }
   if (req.method !== 'GET') {
     return errorResponse(405, 'method-not-allowed', 'Seules les requêtes GET sont acceptées.', origin)
@@ -346,14 +380,16 @@ export async function handleRequest(req: Request, env: Env, fetchImpl: typeof fe
       return new Response(JSON.stringify({ html, finalUrl: finalUrl.href }), { status: 200, headers: h })
     }
 
-    if (!type.startsWith('image/') || type === 'image/svg+xml') {
+    const imageType = rasterType(contentType)
+    if (imageType === null) {
       await discard(res)
-      return errorResponse(415, 'unsupported-type', 'Le site n’a pas renvoyé une image acceptée (les images SVG sont refusées).', origin)
+      return errorResponse(415, 'unsupported-type', 'Le site n’a pas renvoyé une image acceptée (JPEG, PNG, WebP, GIF ou AVIF).', origin)
     }
     const bytes = await readLimited(res)
     const h = corsHeaders(origin)
-    h.set('Content-Type', contentType ?? type)
+    h.set('Content-Type', imageType)
     h.set('Cache-Control', 'no-store')
+    h.set('Content-Security-Policy', "default-src 'none'; sandbox")
     h.set('X-Content-Type-Options', 'nosniff')
     return new Response(bytes, { status: 200, headers: h })
   } catch (e) {

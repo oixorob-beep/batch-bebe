@@ -9,7 +9,7 @@ type Fetch = typeof fetch
 
 function request(
   target: string | null,
-  opts: { origin?: string | null; method?: string; mode?: string } = {},
+  opts: { origin?: string | null; method?: string; mode?: string; token?: string } = {},
 ): Request {
   const u = new URL('https://relay.example.workers.dev/')
   if (target !== null) u.searchParams.set('url', target)
@@ -17,6 +17,7 @@ function request(
   const headers = new Headers()
   const origin = opts.origin === undefined ? ORIGIN : opts.origin
   if (origin !== null) headers.set('Origin', origin)
+  if (opts.token !== undefined) headers.set('X-Relay-Token', opts.token)
   return new Request(u, { method: opts.method ?? 'GET', headers })
 }
 
@@ -49,6 +50,8 @@ describe('origin and method', () => {
     const f = mockFetch(() => htmlResponse())
     const res = await handleRequest(request('https://example.com/', { origin: null }), env, f as Fetch)
     expect(res.status).toBe(403)
+    expect(await errorOf(res)).toMatchObject({ error: 'forbidden-origin' })
+    expect(res.headers.has('Access-Control-Allow-Origin')).toBe(false)
     expect(f).not.toHaveBeenCalled()
   })
 
@@ -73,7 +76,7 @@ describe('origin and method', () => {
     expect(res.status).toBe(204)
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN)
     expect(res.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS')
-    expect(res.headers.get('Access-Control-Allow-Headers')).toBe('Content-Type')
+    expect(res.headers.get('Access-Control-Allow-Headers')).toBe('Content-Type, X-Relay-Token')
     expect(res.headers.get('Access-Control-Max-Age')).toBe('86400')
     expect(res.headers.get('Vary')).toContain('Origin')
     expect(f).not.toHaveBeenCalled()
@@ -94,6 +97,70 @@ describe('origin and method', () => {
       expect((await errorOf(res)).error).toBe('method-not-allowed')
       expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN)
     }
+  })
+})
+
+describe('shared token (RELAY_TOKEN)', () => {
+  const secret = 's3cret-token-0123456789-abcdefghijklmnop'
+  const withToken = { ALLOWED_ORIGIN: ORIGIN, RELAY_TOKEN: secret }
+
+  it('rejects a request without the token (403) when RELAY_TOKEN is set', async () => {
+    const f = mockFetch(() => htmlResponse())
+    const res = await handleRequest(request('https://example.com/'), withToken, f as Fetch)
+    expect(res.status).toBe(403)
+    expect((await errorOf(res)).error).toBe('forbidden-token')
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN)
+    expect(f).not.toHaveBeenCalled()
+  })
+
+  it('rejects a wrong token (403), including a forged-Origin curl-like request', async () => {
+    const f = mockFetch(() => htmlResponse())
+    for (const token of ['wrong', secret + 'x', secret.slice(0, -1), secret.toUpperCase()]) {
+      const res = await handleRequest(request('https://example.com/', { token }), withToken, f as Fetch)
+      expect(res.status, token).toBe(403)
+    }
+    expect(f).not.toHaveBeenCalled()
+  })
+
+  it('accepts the right token', async () => {
+    const f = mockFetch(() => htmlResponse())
+    const res = await handleRequest(request('https://example.com/', { token: secret }), withToken, f as Fetch)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN)
+  })
+
+  it('still checks the Origin first (disallowed origin with the right token: 403, no CORS header)', async () => {
+    const res = await handleRequest(request('https://example.com/', { token: secret, origin: 'https://evil.example' }), withToken, mockFetch(() => htmlResponse()) as Fetch)
+    expect(res.status).toBe(403)
+    expect(res.headers.has('Access-Control-Allow-Origin')).toBe(false)
+  })
+
+  it('does not require the token on the OPTIONS preflight', async () => {
+    const res = await handleRequest(request(null, { method: 'OPTIONS' }), withToken, mockFetch(() => htmlResponse()) as Fetch)
+    expect(res.status).toBe(204)
+    expect(res.headers.get('Access-Control-Allow-Headers')).toBe('Content-Type, X-Relay-Token')
+  })
+
+  it('applies to image mode and to other methods too', async () => {
+    const f = mockFetch(() => new Response(new Uint8Array([1]), { headers: { 'Content-Type': 'image/png' } }))
+    expect((await handleRequest(request('https://example.com/a.png', { mode: 'image' }), withToken, f as Fetch)).status).toBe(403)
+    expect((await handleRequest(request('https://example.com/a.png', { mode: 'image', token: secret }), withToken, f as Fetch)).status).toBe(200)
+    const post = new Request('https://relay.example.workers.dev/?url=https%3A%2F%2Fexample.com%2F', { method: 'POST', headers: { Origin: ORIGIN }, body: '{}' })
+    expect((await handleRequest(post, withToken, f as Fetch)).status).toBe(403)
+  })
+
+  it('treats an empty-string or undefined secret as unset (Origin-only)', async () => {
+    const f = mockFetch(() => htmlResponse())
+    for (const e of [{ ALLOWED_ORIGIN: ORIGIN, RELAY_TOKEN: '' }, { ALLOWED_ORIGIN: ORIGIN, RELAY_TOKEN: undefined }, { ALLOWED_ORIGIN: ORIGIN }]) {
+      const res = await handleRequest(request('https://example.com/'), e, f as Fetch)
+      expect(res.status).toBe(200)
+    }
+  })
+
+  it('an unset secret ignores any token sent', async () => {
+    const f = mockFetch(() => htmlResponse())
+    const res = await handleRequest(request('https://example.com/', { token: 'whatever' }), env, f as Fetch)
+    expect(res.status).toBe(200)
   })
 })
 
@@ -195,6 +262,37 @@ describe('request validation', () => {
       const res = await handleRequest(request(target), env, f as Fetch)
       expect(res.status, target).toBe(200)
     }
+  })
+
+  it('respects the IPv4 range boundaries (100.64/10, 198.18/15, 224/4)', async () => {
+    const f = mockFetch(() => htmlResponse())
+    for (const target of ['http://100.63.255.255/', 'http://100.128.0.1/', 'http://198.17.255.255/', 'http://198.20.0.1/', 'http://223.255.255.254/']) {
+      const res = await handleRequest(request(target), env, f as Fetch)
+      expect(res.status, target).toBe(200)
+    }
+    for (const target of ['http://224.0.0.0/', 'http://100.64.0.0/', 'http://198.18.0.0/']) {
+      const res = await handleRequest(request(target), env, f as Fetch)
+      expect(res.status, target).toBe(400)
+    }
+  })
+
+  it('allows a 6to4 address only when its embedded IPv4 is public', async () => {
+    const f = mockFetch(() => htmlResponse())
+    const ok = await handleRequest(request('http://[2002:808:808::1]/'), env, f as Fetch) // 8.8.8.8
+    expect(ok.status).toBe(200)
+    for (const target of ['http://[2002:c0a8:101::1]/', 'http://[2002:a00:1::]/', 'http://[2002:7f00:1::]/', 'http://[2002:a9fe:a9fe::]/']) {
+      const res = await handleRequest(request(target), env, f as Fetch)
+      expect(res.status, target).toBe(400)
+    }
+  })
+
+  it('blocks the IPv4-translated form ::ffff:0:a.b.c.d', async () => {
+    const f = mockFetch(() => htmlResponse())
+    for (const target of ['http://[::ffff:0:7f00:1]/', 'http://[::ffff:0:8.8.8.8]/']) {
+      const res = await handleRequest(request(target), env, f as Fetch)
+      expect(res.status, target).toBe(400)
+    }
+    expect(f).not.toHaveBeenCalled()
   })
 
   it('only accepts default ports', async () => {
@@ -450,6 +548,26 @@ describe('image mode', () => {
       const f = mockFetch(() => new Response('x', { headers: { 'Content-Type': ct } }))
       const r = await handleRequest(request('https://example.com/a', { mode: 'image' }), env, f as Fetch)
       expect(r.status, ct).toBe(415)
+    }
+  })
+
+  it('only serves raster types, normalised, with a restrictive CSP', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    for (const [sent, served] of [['IMAGE/PNG; charset=x', 'image/png'], ['image/jpeg', 'image/jpeg'], ['image/webp', 'image/webp'], ['image/gif', 'image/gif'], ['image/avif', 'image/avif'], [' image/png ;q=1', 'image/png']]) {
+      const f = mockFetch(() => new Response(bytes, { headers: { 'Content-Type': sent! } }))
+      const res = await handleRequest(request('https://example.com/a', { mode: 'image' }), env, f as Fetch)
+      expect(res.status, sent).toBe(200)
+      expect(res.headers.get('Content-Type')).toBe(served)
+      expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox")
+      expect(res.headers.get('Cache-Control')).toBe('no-store')
+    }
+  })
+
+  it('rejects other or ambiguous image types (415)', async () => {
+    for (const ct of ['image/png, image/svg+xml', 'image/png,text/html', 'image/x-icon', 'image/tiff', 'image/bmp', 'image/svg+xml', 'image/', 'image/png+xml']) {
+      const f = mockFetch(() => new Response('x', { headers: { 'Content-Type': ct } }))
+      const res = await handleRequest(request('https://example.com/a', { mode: 'image' }), env, f as Fetch)
+      expect(res.status, ct).toBe(415)
     }
   })
 
